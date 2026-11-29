@@ -7,7 +7,7 @@ Every notable change to this crate is recorded here. The format follows
 > **Note:** before 1.0 the API can change between minor versions. `docs/API.md` names the
 > version its contract applies from, and that number moves only when the public surface does.
 
-## [0.8.0]
+## [0.8.0-rc2]
 
 ### Security
 
@@ -21,6 +21,9 @@ Every notable change to this crate is recorded here. The format follows
   the host key's type was written before this.
 - 2026-11-22 — `rsa` 0.10.0 comes in with russh. It is the fix for RUSTSEC-2023-0071, and the
   exception for that advisory is gone from `deny.toml`; `.cargo/audit.toml` is removed.
+- 2026-11-29 — The lockfile has curve25519-dalek 5.1.0, the fix for RUSTSEC-2026-0620, an arithmetic
+  fault in that crate's AVX-512 backend. netconf does not use the crate itself: it comes in with
+  krypto and russh.
 
 ### Added
 
@@ -47,6 +50,9 @@ Every notable change to this crate is recorded here. The format follows
   stable, instead of `rust:1-bookworm`. The Rust they build with is still the `rust-version` from
   `Cargo.toml`. Changed in `.gitea/workflows/ci.yml`, `.github/workflows/ci.yml` and
   `DEVELOPMENT.md`.
+- 2026-11-29 — The version is 0.8.0-rc2, a second release candidate, and the README and the guide ask
+  for `netconf = "0.8.0-rc2"`. The lockfile has krypto 0.9.1. The entry of 2026-11-22 that names 0.8.0
+  was written before this.
 
 ## [0.8.0-rc1]
 

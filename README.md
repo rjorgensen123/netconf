@@ -78,7 +78,7 @@ That is the whole idea. Everything else here exists to make it hold.
 
 ```toml
 [dependencies]
-netconf = "0.8"
+netconf = "0.8.0-rc2"
 ```
 
 Real SSH against a device is behind a feature. Without it the crate builds without russh or
@@ -86,7 +86,7 @@ tokio, which is what the offline tests use:
 
 ```toml
 [dependencies]
-netconf = { version = "0.8", features = ["russh-transport"] }
+netconf = { version = "0.8.0-rc2", features = ["russh-transport"] }
 krypto  = "0.9"     # for the password
 ```
 
