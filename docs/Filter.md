@@ -270,7 +270,7 @@ Where the gate applies:
   device is written out from what was read, so the gate and the device cannot disagree about it.
   `None` is the whole configuration.
 - **`show configuration <tree>`** and **`show ephemeral-configuration [instance <name>] [merge]
-  <tree>`** — the first word of the path is the tree. Junos abbreviations are honoured on the
+  [<tree>]`** — the first word of the path is the tree. Junos abbreviations are honoured on the
   refusing side, so `show conf sys` is a read of `system`. `configuration`,
   `ephemeral-configuration` and its `instance` and `merge` are lowercase only: in another case,
   abbreviated too, they refuse the command.
@@ -299,7 +299,10 @@ What a command must look like:
 
 - **One line of printable ASCII.** A tab is allowed; any other control character, and anything
   outside ASCII, refuses the command.
-- **Keywords as the device reads them** — lowercase and unabbreviated. `SHOW` and `sh` are refused.
+- **Keywords as the device reads them** — lowercase. `show` and the pipe names are written out in
+  full: `SHOW` and `sh` are refused. `configuration`, `ephemeral-configuration`, `instance`,
+  `merge`, `system` and `rollback` are recognised by their prefixes too, so an abbreviated one is
+  read as the configuration read it is (above).
 - **Quotes only in a pipe's pattern**, as in `| match "ge|xe"`. A `|` inside a quoted string does not
   split the command, and a quote that does not close refuses it.
 - **Pipes only on `show`, and only read-only ones:** `compare`, `count`, `display`, `except`, `find`,
@@ -324,8 +327,8 @@ encrypted-password [SENSITIVE: hidden by netconf — allow_secrets() on the poli
 ```
 
 The marker is the public constant `netconf::REDACTED`. To read the secrets themselves, the policy
-has to say so — `allow_secrets()` — and `all_free` redacts nothing. A session with no policy bound
-redacts.
+has to say so — `allow_secrets()` — and `all_free` redacts nothing but what the device wrote on
+stderr, which is redacted whatever the policy. A session with no policy bound redacts.
 
 **The structure stays.** The redaction replaces the value, never the structure: the line count,
 the indentation and the line endings, the statement name, `;`, the braces, the `[edit …]` banners,

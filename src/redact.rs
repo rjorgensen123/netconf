@@ -36,8 +36,9 @@
 //! configuration, the compare diff, the raw `rpc` reply — passes this filter before
 //! it leaves the crate, unless the session's policy lets the device's secrets
 //! through: [`allow_secrets`](crate::policy::ConfigPolicy::allow_secrets), or
-//! `all_free`, which redacts nothing. The marker says what was there and how to read
-//! it, so an operator sees that a value exists without seeing the value.
+//! `all_free`, which redacts nothing but what the device wrote on stderr, redacted
+//! whatever the policy. The marker says what was there and how to read it, so an
+//! operator sees that a value exists without seeing the value.
 //!
 //! The drift protection is unaffected: [`confirm_commit`](crate::NetconfSession::confirm_commit)
 //! compares a fresh diff with the approved one under the same policy, so both are

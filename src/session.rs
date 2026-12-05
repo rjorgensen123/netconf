@@ -37,10 +37,10 @@ pub struct NetconfSession<T: NetconfTransport> {
     /// the consumer turns it on with
     /// [`set_synchronize_commits`](Self::set_synchronize_commits).
     pub(crate) synchronize_commits: bool,
-    /// The confirmed commit waiting for its confirming `commit`, if one was made on
-    /// this session: what the device's last commit was right after it (0.5.12). The
-    /// confirming `commit` checks that the device still shows it, and that the
-    /// candidate is clean, before it confirms.
+    /// The record the session keeps of a confirmed commit made on it, until its own
+    /// confirming `commit` has gone through: what the device's last commit was right
+    /// after it (0.5.12). The confirming `commit` checks that the device still shows
+    /// it, and that the candidate is clean, before it confirms.
     pub(crate) confirmed: Option<crate::junos::ConfirmedCommit>,
     /// The request this session sent and got no answer to that it could read, or
     /// data the device sent unasked, if there is either (0.7.0). While it stands,
@@ -324,7 +324,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// replaced by [`REDACTED`](crate::redact::REDACTED), which says what was there
     /// and how to read it — unless the session's policy lets them through:
     /// [`allow_secrets`](crate::policy::ConfigPolicy::allow_secrets), or `all_free`,
-    /// which redacts nothing. This is the one place every reply passes, so it holds
+    /// which redacts nothing but what the device wrote on stderr, redacted whatever
+    /// the policy. This is the one place every reply passes, so it holds
     /// for the typed helpers and for this raw layer alike; the raw layer goes around
     /// the read and command gates, not around this.
     ///

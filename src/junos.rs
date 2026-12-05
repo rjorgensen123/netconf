@@ -247,10 +247,11 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// [`confirm_commit`](Self::confirm_commit), which lock, give you the diff, and
     /// commit only when the candidate still is what you saw.
     ///
-    /// **When a confirmed commit made on this session is waiting to be confirmed**,
-    /// this is the commit that confirms it, and it first checks that the device is
-    /// as it was right after the confirmed commit (0.5.12): its last commit is still
-    /// that one, and its candidate is clean. If either has changed, the commit is
+    /// **When the session keeps the record of a confirmed commit made on it** — see
+    /// [`confirmed_commit`](Self::confirmed_commit) — this is taken for the commit
+    /// that confirms it, and it first checks that the device is as it was right
+    /// after the confirmed commit (0.5.12): its last commit is still that one, and
+    /// its candidate is clean. If either has changed, the commit is
     /// withheld as [`ChangedSinceConfirmed`](NetconfError::ChangedSinceConfirmed), and
     /// the device rolls the confirmed commit back by itself when its timeout runs
     /// out. The state a change was approved in has to be the state it is confirmed
@@ -434,9 +435,15 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// commit by someone else that landed between this one and the read was
     /// recorded as this session's, and the commit that confirms found the device
     /// unchanged. When the session cannot tell, the error is `CommittedThenFailed`
-    /// and says what it found; nothing is recorded, so the commit that confirms is
-    /// not checked. A history that cannot be read before the commit fails the
-    /// call with nothing committed.
+    /// and says what it found; nothing is recorded for it, so the commit that
+    /// confirms it is not checked against it. A record an earlier
+    /// `commit_confirmed` on this session left stays, and the next `commit` is
+    /// checked against that one; the error's text says so (0.8.0). A history that
+    /// cannot be read before the commit fails the call with nothing committed.
+    ///
+    /// `minutes` is 1 to 65535 (0.8.0), the range Juniper documents: any other is refused
+    /// as [`Policy`](NetconfError::Policy) before anything is sent, under every
+    /// policy.
     ///
     /// The comment is held to the rule [`commit`](Self::commit) holds it to (0.7.0):
     /// one line of printable ASCII and a tab, at most [`MAX_COMMIT_COMMENT`]
@@ -452,6 +459,14 @@ impl<T: NetconfTransport> NetconfSession<T> {
         comment: Option<&str>,
     ) -> Result<String, NetconfError> {
         self.permit(Action::Change)?;
+        // Juniper documents a `<confirm-timeout>` of 1 to 65535 minutes. Any other is
+        // refused, whatever the access, before anything is sent (0.8.0).
+        if !(1..=65535).contains(&minutes) {
+            return Err(NetconfError::Policy(format!(
+                "the confirm timeout is {minutes} minutes — it is 1 to 65535 (denied, \
+                 fail-closed)"
+            )));
+        }
         // How the comment is written, whatever the access, before anything is sent.
         if let Some(c) = comment {
             check_commit_comment(c).map_err(NetconfError::Policy)?;
@@ -487,8 +502,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
             let error = NetconfError::protocol(format!(
                 "the confirmed commit is live, and the session cannot tell which commit in \
                  the device's history is its own: {why}. The last commit before it: {}. The \
-                 last commit now: {}. Nothing is recorded, so the commit that confirms it \
-                 is not checked against the device",
+                 last commit now: {}. Nothing is recorded for it, so the commit that \
+                 confirms it is not checked against it; a record an earlier \
+                 `commit_confirmed` on this session left stays",
                 last(&before),
                 last(&history)
             ));
@@ -503,16 +519,17 @@ impl<T: NetconfTransport> NetconfSession<T> {
         Ok(reply)
     }
 
-    /// The confirmed commit made on this session that is waiting for the commit
-    /// that confirms it (0.5.13): the device's last commit right after it, as the
-    /// session recorded it — the first `<commit-history>` entry's fields,
-    /// `name=value`, joined with ` · ` — with the device's secrets redacted unless
-    /// the policy lets them through, and then made printable.
+    /// The record the session keeps of a confirmed commit made on it (0.5.13): the
+    /// device's last commit right after it, as the session recorded it — the first
+    /// `<commit-history>` entry's fields, `name=value`, joined with ` · ` — with the
+    /// device's secrets redacted unless the policy lets them through, and then made
+    /// printable.
     ///
     /// It is what the confirming [`commit`](Self::commit) checks the device
-    /// against, and it was kept inside the session. `None` when no confirmed commit
-    /// made on this session is waiting: none was made, or the commit that confirms
-    /// it went through.
+    /// against, and it was kept inside the session. The device is not asked: `None`
+    /// when the session kept no record, or once its own `commit` that confirms it
+    /// has gone through, and still `Some` after the device has rolled the confirmed
+    /// commit back by itself, or it was confirmed in another way.
     pub fn confirmed_commit(&self) -> Option<String> {
         self.confirmed.as_ref().map(|c| self.shown(c.entry.line()))
     }
@@ -798,9 +815,8 @@ impl CommitRecord {
     }
 }
 
-/// A confirmed commit made on the session, waiting for the commit that confirms it
-/// (0.5.12): the device's last commit right after it, as
-/// `<get-commit-information>` described it.
+/// The record the session keeps of a confirmed commit made on it (0.5.12): the
+/// device's last commit right after it, as `<get-commit-information>` described it.
 #[derive(Debug, Clone)]
 pub(crate) struct ConfirmedCommit {
     /// The first `<commit-history>` entry — see [`commit_history`].
@@ -1229,7 +1245,8 @@ fn element_name<'a>(
 
 /// Copy an element's attributes onto the one being written, strictly: each given
 /// once, quoted, with a name the filter may use, and a value without `<` whose
-/// entities are known.
+/// entities are known, and with no control character, neither as written (0.8.0)
+/// nor as read.
 fn with_attributes<'a>(
     mut out: BytesStart<'a>,
     e: &BytesStart<'_>,
@@ -1256,7 +1273,13 @@ fn with_attributes<'a>(
                     printable(&e.to_string())
                 ))
             })?;
-        if let Some(c) = value.chars().find(|c| c.is_control()) {
+        // The value as written is checked too (0.8.0): the reader turns a tab, a
+        // carriage return or a line feed written directly into a space.
+        if let Some(c) = value
+            .chars()
+            .chain(attr.value.chars())
+            .find(|c| c.is_control())
+        {
             return Err(refuse(format!(
                 "a control character, U+{:04X}, in the value of the attribute `{key}` \
                  (denied, fail-closed)",

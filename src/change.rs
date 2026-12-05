@@ -211,11 +211,13 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// unlock after it failed, that is
     /// [`CommittedThenFailed`](NetconfError::CommittedThenFailed), carrying the
     /// answer to the commit. If the commit got
-    /// no readable answer, it is [`CommitUnanswered`](NetconfError::CommitUnanswered).
-    /// That, and a failure before the commit, goes out as it came back, with the
-    /// answers to the cleanup after it in [`WithReplies`](NetconfError::WithReplies)
-    /// when a request of the cleanup went through — and if the cleanup fails as
-    /// well, as [`CleanupFailed`](NetconfError::CleanupFailed), carrying both.
+    /// no readable answer, it is [`CommitUnanswered`](NetconfError::CommitUnanswered),
+    /// and it comes as it is: no cleanup goes out after it. A failure before the
+    /// commit, or a refusal of the commit from the device, goes out as it came back,
+    /// with the answers to the cleanup after it in
+    /// [`WithReplies`](NetconfError::WithReplies) when a request of the cleanup went
+    /// through — and if the cleanup fails as well, as
+    /// [`CleanupFailed`](NetconfError::CleanupFailed), carrying both.
     ///
     /// **The comment is checked before anything is sent** (0.7.0), by the rule
     /// [`commit`](Self::commit) holds it to: one line of printable ASCII and a tab,

@@ -1546,3 +1546,23 @@ async fn a_first_message_that_is_no_hello_opens_no_session() {
         Ok(_) => panic!("a session was opened on something that is no hello"),
     }
 }
+
+/// **`MockTransport::send` never fails** (0.8.0): with the sent log's mutex
+/// poisoned by a thread that panicked holding it, it still appends, and does not
+/// panic.
+#[tokio::test]
+async fn the_mock_sends_into_a_poisoned_log() {
+    use netconf::NetconfTransport;
+
+    let (mut t, log) = MockTransport::recording(Vec::new());
+    let holder = std::sync::Arc::clone(&log);
+    let _ = std::thread::spawn(move || {
+        let _held = holder.lock();
+        panic!("poisoning the sent log on purpose");
+    })
+    .join();
+    assert!(log.is_poisoned());
+    t.send(b"<rpc/>").await.expect("send never fails");
+    let sent = log.lock().unwrap_or_else(|p| p.into_inner());
+    assert_eq!(sent.as_slice(), b"<rpc/>");
+}

@@ -347,8 +347,10 @@ and you decide what to do with it.
 still the confirmed one and the candidate is clean. Otherwise it is withheld as
 `NetconfError::ChangedSinceConfirmed`, which carries both commit entries and the diff — and the
 device rolls the confirmed commit back when its time runs out. A confirming commit would otherwise
-also commit whatever someone else loaded in between. While a confirmed commit is waiting,
-`session.confirmed_commit()` returns it.
+also commit whatever someone else loaded in between. `session.confirmed_commit()` returns the
+record the session keeps of the confirmed commit, without asking the device: it is there until your
+own confirming `commit` has gone through, also after the device has rolled the commit back by
+itself, or it was confirmed in another way.
 
 ### The individual operations
 
@@ -394,8 +396,8 @@ a change, since the candidate is everyone's.
 The model is **where × what**: each rule says "at this place, these operations are allowed".
 **Everything else is denied.** On top of that there is a floor no rule can override. The floor
 is netconf's own under `with_default_floor()` and `read_only()`; `ConfigPolicy::new(&[...])` takes
-a floor you choose yourself, and an empty list is no floor — everything else the filter does holds
-all the same. The full rules are in [Filter](Filter.md).
+a floor you choose yourself, and an empty list protects no top-level tree, though a whole logical
+system or tenant still cannot be deleted — everything else the filter does holds all the same. The full rules are in [Filter](Filter.md).
 
 ```rust
 use netconf::{Access, ConfigPolicy, Match, Op, Scope};
@@ -477,7 +479,8 @@ encrypted-password [SENSITIVE: hidden by netconf — allow_secrets() on the poli
 The redaction **preserves the line structure exactly** — line count, indentation, line endings,
 statement names. A redacted diff is still readable as a diff.
 
-To read the secrets themselves, say so in the policy. `all_free` redacts nothing.
+To read the secrets themselves, say so in the policy. `all_free` redacts nothing but what the
+device wrote on stderr, which is redacted whatever the policy.
 
 ```rust
 let policy = ConfigPolicy::with_default_floor()
@@ -638,7 +641,7 @@ verify that the framing is handled.
 | `Timeout` | a time limit ran out | `op` says which, `limit` how long it was, and `during` what was going on — through a session with the request a call sent, not the `<close-session/>` of `close()`, `while waiting for an answer — request 3 (<commit-configuration>)`; `partial` is what had arrived; `stderr` is what the device wrote on stderr |
 | `CommittedThenFailed` | the commit went in, then a later step failed | the change is live; `reply` is the device's answer to the commit |
 | `CommitUnanswered` | a commit was sent and no readable answer came back | the device has not said whether it took effect — see «A request that got no answer» below |
-| `WithReplies` | an operation failed after some of its requests went through | handle `error`; `replies` are the device's answers to those |
+| `WithReplies` | an operation failed after some of its requests went through | handle `error`; `replies` are the device's answers to the lock, the load, the discard and the unlock among those, not to the reads |
 | `CleanupFailed` | an operation failed, and the cleanup after it failed too | handle `error`; `cleanup` is each step that failed |
 | `CloseFailed` | `close()` failed | handle `error`; `end` has the warnings the session held |
 
@@ -689,7 +692,7 @@ minutes, so put the slack you want for a slow device into `per_commit`.
 | `AuthRejected` | the login was refused; `remaining_methods` is what the device accepts, and `partial_success` says the password was accepted but more is required |
 | `SubsystemUnavailable` | logged in, but the device has no NETCONF over SSH |
 | `Closed` | the device ended the connection; `ssh` has what it said |
-| `InvalidOptions` | the options cannot be used; refused before anything was sent — a missing or wrongly formed `host_key`, a `SshPolicy::Custom` list that breaks the rules, `Timeouts` outside their frames, a host or username that is empty or holds what it cannot |
+| `InvalidOptions` | the options cannot be used; refused before anything was sent — a missing or wrongly formed `host_key`, a `SshPolicy::Custom` list that breaks the rules, `Timeouts` outside their frames, a host or username that is empty or holds what it cannot, port 0 |
 | `Io` | anything else on the way — the connection broke, the address was wrong |
 
 ```rust

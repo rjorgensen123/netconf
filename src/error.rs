@@ -129,16 +129,18 @@ pub enum NetconfError {
         cleanup: Vec<(&'static str, NetconfError)>,
     },
     /// An operation of several requests failed, after some of them had gone through
-    /// (0.5.13): the device's answers to those are here, so they are not lost with
-    /// the failure. `prepare_change`, `confirm_commit` and `abort_change` return it
+    /// (0.5.13): the device's answers to the lock, the load, the discard and the
+    /// unlock among those are here, so they are not lost with the failure; the
+    /// answers to the reads, such as the compare, are not. `prepare_change`,
+    /// `confirm_commit` and `abort_change` return it
     /// — a lock and a load that went through before a compare failed, the discard
-    /// and unlock of the cleanup after it. When none went through, the error comes
-    /// as it is.
+    /// and unlock of the cleanup after it. When none of those four went through,
+    /// the error comes as it is, also when a read did.
     WithReplies {
-        /// Each request that went through, by its RPC name — `"lock"`,
-        /// `"load-configuration"`, `"discard-changes"`, `"unlock"` — with the
-        /// device's `<rpc-reply>`, in the order they were sent, redacted as a reply
-        /// is.
+        /// Each of the lock, the load, the discard and the unlock that went through,
+        /// by its RPC name — `"lock"`, `"load-configuration"`, `"discard-changes"`,
+        /// `"unlock"` — with the device's `<rpc-reply>`, in the order they were sent,
+        /// redacted as a reply is. The answers to the reads are not carried.
         replies: Vec<(&'static str, String)>,
         /// What failed, as it came back.
         error: Box<NetconfError>,
@@ -250,7 +252,8 @@ pub enum TransportError {
     /// The options given cannot be used, and the call was refused before anything
     /// was sent (0.7.0): a missing or wrongly formed pinned host key, a
     /// `SshPolicy::Custom` list the crate cannot use, `Timeouts` outside their
-    /// frames, or a host or username that is empty or holds what it cannot.
+    /// frames, a host or username that is empty or holds what it cannot, or port 0
+    /// (0.8.0).
     InvalidOptions(String),
 }
 

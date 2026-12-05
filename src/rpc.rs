@@ -205,7 +205,8 @@ pub fn wrap_rpc(message_id: u64, inner: &str) -> String {
 /// 6241 puts it: a `<capability>` in the `<capabilities>` of the hello. A
 /// `<capability>` used to be read wherever it stood in whatever document came, so
 /// a message that was no hello chose the session's framing. A document with
-/// another root is `Protocol`, as a reply that is no `<rpc-reply>` is.
+/// another root is `Protocol`, as a reply that is no `<rpc-reply>` is. So is one
+/// that ends with an element left open (0.8.0), as a reply is.
 pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
     hello_capabilities(xml).map_err(without_policy)
 }
@@ -291,6 +292,13 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
             }
             _ => {}
         }
+    }
+    // A hello that ends with an element left open is refused, as a reply is (0.8.0).
+    if !open.is_empty() {
+        return Err(NetconfError::protocol_with(
+            "hello: incomplete XML (unclosed elements at EOF)",
+            xml,
+        ));
     }
     if caps.is_empty() {
         // What the device sent instead goes with it (0.5.13).
@@ -443,6 +451,9 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
     let mut cur = String::new();
     // Text inside an `<rpc-error>` and outside every element in it.
     let mut loose = String::new();
+    // Comments and processing instructions inside the open field, kept in `other`
+    // after it when it closes (0.8.0).
+    let mut within_field: Vec<(String, String)> = Vec::new();
     let mut depth: i32 = 0;
     // The root element has to BE an `<rpc-reply>`.
     //
@@ -633,11 +644,19 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
             // A comment or a processing instruction is something the device wrote
             // (0.5.13): inside an `<rpc-error>` it is kept in `other` as `#comment`
             // or `#pi`, and outside one it makes the rest of the reply worth
-            // carrying. Both used to be dropped.
+            // carrying. Both used to be dropped. In `other` it stands in the device's
+            // order (0.8.0): after the loose text before it, and after the field it
+            // stands in.
             Ok(Event::Comment(t)) => {
                 let text = t.trim().to_string();
                 if in_error {
-                    de.other.push(("#comment".to_string(), text));
+                    let entry = ("#comment".to_string(), text);
+                    if cur_field.is_some() {
+                        within_field.push(entry);
+                    } else {
+                        take_loose(&mut de, &mut loose);
+                        de.other.push(entry);
+                    }
                 } else {
                     more = true;
                 }
@@ -645,7 +664,13 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
             Ok(Event::PI(t)) => {
                 let text = t.trim().to_string();
                 if in_error {
-                    de.other.push(("#pi".to_string(), text));
+                    let entry = ("#pi".to_string(), text);
+                    if cur_field.is_some() {
+                        within_field.push(entry);
+                    } else {
+                        take_loose(&mut de, &mut loose);
+                        de.other.push(entry);
+                    }
                 } else {
                     more = true;
                 }
@@ -674,6 +699,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                                 cur.trim().to_string()
                             };
                             set_field(&mut de, &open, value);
+                            de.other.append(&mut within_field);
                         }
                     } else if let Some(open) = cur_field.as_mut()
                         && matches!(open.field, Field::Info)

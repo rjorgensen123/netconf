@@ -55,9 +55,11 @@ impl NetconfTransport for MockTransport {
     }
 
     async fn send(&mut self, bytes: &[u8]) -> Result<(), NetconfError> {
+        // The log is taken from a poisoned mutex too, so `send` never fails and
+        // never panics (0.8.0).
         self.sent
             .lock()
-            .expect("sent-log mutex")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .extend_from_slice(bytes);
         Ok(())
     }

@@ -21,6 +21,10 @@ Every notable change to this crate is recorded here. The format follows
   lowercase passed the read gate as an ordinary `show`. They are refused now, as `show CONFIGURATION`
   is, and so are `instance` and `merge` in another case.
 
+- 2026-12-05 — A hello that ends with an element left open is refused, as a reply is. A tab, a
+  carriage return or a line feed written directly in a filter's attribute value refuses the filter;
+  the XML reader turned them into a space.
+
 ### Changed
 
 - 2026-12-05 — **Breaking.** The version is 0.8.0-rc3, a third release candidate, and it requires krypto
@@ -43,6 +47,12 @@ Every notable change to this crate is recorded here. The format follows
   `<close-session/>`. It is now in `SessionEnd::ssh.stderr`, and in `stderr()` of `check_device`, which
   also has it when the hello cannot be used. A hello that does not come carries the line the device had
   not ended. `docs/API.md` (§8) names the cases where the text still reaches no one.
+- 2026-12-05 — **Breaking for some callers.** `commit_confirmed` refuses a timeout outside 1 to 65535
+  minutes, the range Juniper documents, and port 0 is refused before connecting.
+- 2026-12-05 — The text of `CommittedThenFailed` from `commit_confirmed` says that a record an earlier
+  one left stays, and `DeviceError::other` keeps the device's order. The doc comments, the guide and
+  the filter document are corrected where they said what `docs/API.md` had been corrected for, and
+  `docs/API.md` names one more known limit of the secret filter.
 
 ## [0.8.0-rc2]
 

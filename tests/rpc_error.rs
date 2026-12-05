@@ -629,6 +629,39 @@ fn a_processing_instruction_in_an_rpc_error_is_kept() {
     }
 }
 
+/// **`other` is in the device's order** (0.8.0), with loose text, comments,
+/// processing instructions and unknown children mixed: each where it begins. A
+/// comment or processing instruction was kept at once, ahead of the text before it
+/// and of the child it stands in.
+#[test]
+fn other_keeps_the_device_order() {
+    let xml = "<rpc-reply><rpc-error><error-tag>x</error-tag>\
+               first words<!-- a comment --><?trace one?>\
+               <source-daemon>dcd<!-- inside --></source-daemon>\
+               last words</rpc-error></rpc-reply>";
+    match parse_rpc_reply(xml) {
+        Err(NetconfError::Device(d)) => {
+            let other: Vec<(&str, &str)> = d
+                .other
+                .iter()
+                .map(|(name, text)| (name.as_str(), text.as_str()))
+                .collect();
+            assert_eq!(
+                other,
+                [
+                    ("#text", "first words"),
+                    ("#comment", "a comment"),
+                    ("#pi", "trace one"),
+                    ("source-daemon", "dcd"),
+                    ("#comment", "inside"),
+                    ("#text", "last words"),
+                ]
+            );
+        }
+        other => panic!("expected a Device error, got {other:?}"),
+    }
+}
+
 /// The parsers a consumer calls itself redact the document a `Protocol` error
 /// carries (0.7.0). No policy is bound there, and it went out as it came.
 #[test]
@@ -714,6 +747,22 @@ fn a_hello_is_read_as_a_hello() {
                     <nc:capabilities><nc:capability>urn:real:1</nc:capability>\
                     </nc:capabilities></nc:hello>";
     assert_eq!(parse_hello_capabilities(prefixed).unwrap(), ["urn:real:1"]);
+}
+
+/// **A hello that ends with an element left open is refused** (0.8.0), as a reply
+/// is: `Protocol`, with the document. It was read as far as it went.
+#[test]
+fn a_hello_with_an_element_left_open_is_refused() {
+    use netconf::rpc::parse_hello_capabilities;
+    let hello = "<hello><capabilities><capability>urn:ietf:params:netconf:base:1.0\
+                 </capability></capabilities>";
+    match parse_hello_capabilities(hello) {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(detail, "hello: incomplete XML (unclosed elements at EOF)");
+            assert_eq!(received.as_deref(), Some(hello));
+        }
+        other => panic!("expected Protocol, got {other:?}"),
+    }
 }
 
 /// A fatal `<rpc-error>` is the device's answer whatever wraps it: `Device`, not

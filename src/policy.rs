@@ -366,11 +366,13 @@ impl ConfigPolicy {
     /// A new policy with the given floor of protected top-level trees, and no allow
     /// rules yet.
     ///
-    /// **The floor is the caller's own.** The list given is the whole floor: it
-    /// takes the place of [`DEFAULT_PROTECTED_ROOTS`], and an empty list is no
-    /// floor at all. That is on purpose — a consumer that needs another floor
-    /// writes it in its own source and answers for it. Everything else the filter
-    /// does holds as under [`with_default_floor`](Self::with_default_floor):
+    /// **The floor is the caller's own.** The list given is the floor's top-level
+    /// trees: it takes the place of [`DEFAULT_PROTECTED_ROOTS`], and an empty list
+    /// protects none of them. That is on purpose — a consumer that needs another floor
+    /// writes it in its own source and answers for it. A whole logical system or
+    /// tenant cannot be deleted whatever the list holds, an empty one included.
+    /// Everything else the filter does holds as under
+    /// [`with_default_floor`](Self::with_default_floor):
     /// nothing is permitted without a rule, a payload is read as strictly, the
     /// sensitive trees need their read grants, commands are gated and the device's
     /// secrets are redacted. For netconf's own floor, use `with_default_floor`.
@@ -484,7 +486,8 @@ impl ConfigPolicy {
     /// `show` output, configuration, the compare diff — has the device's secrets
     /// redacted, each replaced by [`REDACTED`](crate::redact::REDACTED), which says
     /// what was there and how to read it. This is how: a policy with this grant lets
-    /// them through as the device wrote them. `all_free` redacts nothing in any case.
+    /// them through as the device wrote them. `all_free` redacts nothing in any case,
+    /// but for what the device wrote on stderr, which is redacted whatever the policy.
     pub fn allow_secrets(mut self) -> Self {
         self.allow_secrets = true;
         self
@@ -589,8 +592,9 @@ impl ConfigPolicy {
     }
 
     /// Check an operational command. By default only `show ...`, unabbreviated, is
-    /// permitted, and `show configuration <tree>` is additionally gated by the read
-    /// grants. Everything else — `request`, `clear`, `restart` and so on — needs an
+    /// permitted, and `show configuration <tree>`, `show ephemeral-configuration` and
+    /// `show system rollback` are additionally gated by the read grants. Everything
+    /// else — `request`, `clear`, `restart` and so on — needs an
     /// explicit [`allow_command`](Self::allow_command) grant or `all_free(Rwd)`;
     /// `read_only` refuses it whatever is granted.
     ///

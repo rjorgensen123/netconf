@@ -129,7 +129,7 @@ over the line the device has not ended as well.
 ```rust
 pub struct ConnectOptions {
  pub host: String,
- pub port: u16, // SSH's port: 830 is the NETCONF port, 22 is where the subsystem usually answers
+ pub port: u16, // SSH's port: 830 is the NETCONF port, 22 is where the subsystem usually answers; RusshTransport refuses 0 (§9)
  pub username: String,
  pub auth: Auth,
  pub ssh_policy: SshPolicy,
@@ -356,8 +356,8 @@ and a capability is read where RFC 6241 puts it, a `<capability>` in the `<capab
 hello, and nowhere else. A hello with no capabilities
 is `Protocol`, and so is one that is not UTF-8, that does not parse as XML, or that uses an entity
 other than the five predefined ones and character references anywhere in its text; attribute
-values are not read, and elements left open at its end are not refused: a hello with no
-`</hello>` is read as far as it goes, and taken when a capability was read in it. Data the device
+values are not read. A hello that ends with an element left open is `Protocol`, as a reply is:
+`hello: incomplete XML (unclosed elements at EOF)`, with the hello in `received`. Data the device
 sends after its hello, before the first request, stops a switch to chunked framing as `Protocol`;
  whitespace there is tolerated. The hello with no capabilities, the hello that is not
 UTF-8 and the data after it go with the error in `received`. A transport that returns
@@ -486,8 +486,8 @@ replies, so nothing would tell. An `<rpc-error>` is the device's answer, and cha
   new one`.
 - `commit()`, `commit_confirmed` and `confirm_commit` return both refusals as the plain
   `Protocol`, not as `CommitUnanswered`: nothing was sent. On a session already out of step,
-  `commit_confirmed`, `confirm_commit`, and `commit()` with a confirmed commit waiting, are refused
-  at the read they send before the commit.
+  `commit_confirmed`, `confirm_commit`, and `commit()` with the record of a confirmed commit kept,
+  are refused at the read they send before the commit.
 - `close()` does not send `<close-session/>` then. It closes the transport, which hands over what
   the device still sends on the way — the late answer, when it comes, is in the `Closed` error's
   `partial`, inside `CloseFailed`. The device lets go of the session's lock when the session ends.
@@ -638,11 +638,11 @@ candidate still is what was seen.
 when it can tell that it is its own: it is the one new entry above what was the device's last
 commit before, and the device has it under the user the session is logged in as (a session made
 with `establish` knows no user, and goes by the first alone). Otherwise the error is
-`CommittedThenFailed`: `the confirmed commit is live, and the session cannot tell which commit in
+`CommittedThenFailed`: ``the confirmed commit is live, and the session cannot tell which commit in
 the device's history is its own: <why>. The last commit before it: <entry>. The last commit now:
-<entry>. …` — nothing is recorded. A record an earlier `commit_confirmed` on the session left
-stays, and the next `commit` is checked against it; with none, the commit that confirms is not
-checked. A history that
+<entry>. Nothing is recorded for it, so the commit that confirms it is not checked against it; a
+record an earlier `commit_confirmed` on this session left stays``. The next `commit` is checked
+against that record; with none, the commit that confirms is not checked. A history that
 cannot be read before the commit fails the call with nothing committed. The record is the first `<commit-history>` entry's
 fields, `name=value`, each text with its whitespace collapsed — one space for each run, none at
 either end — joined with ` · `, with the `junos:seconds` on `<date-time>` as the field
@@ -689,8 +689,8 @@ What each helper sends. *Escaped* means `&`, `<` and `>` become entities — not
 | `load_configuration`, `Text` | `<load-configuration action="<action>" format="text"><configuration-text>` payload, escaped |
 | `load_configuration`, `Xml` | `<load-configuration action="<action>"><configuration>` payload **verbatim** — the caller owns its well-formedness |
 | `commit_check` | `<commit-configuration><check/></commit-configuration>` |
-| `commit` | `<commit-configuration/>`, or with `<log>` comment, escaped — a comment that is not one line of printable ASCII and a tab, or is longer than `MAX_COMMIT_COMMENT`, is refused and nothing is sent (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it. When a confirmed commit made on this session is waiting: first `<get-commit-information/>`, then the compare RPC, then the commit; when the last commit is another, no commit, and the compare RPC against rollback N when the confirmed commit is still in the history |
-| `commit_confirmed` | `<commit-configuration><confirmed/><confirm-timeout>` minutes, then the optional `<log>` comment, escaped — a comment that breaks the rule `commit` holds it to is refused, and then nothing is sent and the commit history is not read (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it; `<get-commit-information/>` before the commit, and again after it |
+| `commit` | `<commit-configuration/>`, or with `<log>` comment, escaped — a comment that is not one line of printable ASCII and a tab, or is longer than `MAX_COMMIT_COMMENT`, is refused and nothing is sent (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it. When the session keeps the record of a confirmed commit: first `<get-commit-information/>`, then the compare RPC, then the commit; when the last commit is another, no commit, and the compare RPC against rollback N when the confirmed commit is still in the history |
+| `commit_confirmed` | `<commit-configuration><confirmed/><confirm-timeout>` minutes, then the optional `<log>` comment, escaped — minutes outside 1 to 65535, and a comment that breaks the rule `commit` holds it to, are refused, and then nothing is sent and the commit history is not read (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it; `<get-commit-information/>` before the commit, and again after it |
 | `rollback` | `<load-configuration rollback="n"/>` |
 | `discard_changes` | `<discard-changes/>` |
 | `get_configuration` | `<get-configuration/>`, or the filter inside `<get-configuration>`, serialized from what the read gate parsed |
@@ -733,7 +733,10 @@ consumer knows what it sent.
 `commit_confirmed(minutes, …)` gives Junos' auto-rollback: if no confirming `commit` arrives
 within the deadline, the device rolls back by itself. It is the safety net under the whole
 deploy flow. *(Note the interplay with the session TTL: a sequence that must span a confirmation
-window needs `total` set accordingly — the consumer's responsibility.)*
+window needs `total` set accordingly — the consumer's responsibility.)* `minutes` is 1 to 65535,
+the range Juniper documents: any other is refused as `Policy` before anything is sent, and before the
+comment is checked, under every policy, `all_free(Rwd)` included: `the confirm timeout is 0
+minutes — it is 1 to 65535 (denied, fail-closed)`, the value being the one given.
 
 `compare()` returns the **plain diff text** (the contents of `<configuration-output>`, CDATA
 included, trimmed), not the envelope. An empty element — `<configuration-output/>`, or one
@@ -768,9 +771,8 @@ processing instruction, comment or CDATA; an element left open, or an end tag th
 an element or attribute name that is not an ASCII XML name (`[A-Za-z_][A-Za-z0-9_.-]*`, with an
 optional prefix); an attribute unquoted, given twice, or holding `<`; an entity other than the five
 predefined ones and character references; a control character, written directly or as a character
-reference such as `&#12;` — but a tab, a carriage return or a line feed written directly in an
-attribute value, which the XML reader turns into a space, and which goes out as one; and
-`]]>]]>`. Whitespace between elements is not kept: text that is
+reference such as `&#12;` — in an attribute value too, where the XML reader turns a tab, a carriage
+return or a line feed written directly into a space; and `]]>]]>`. Whitespace between elements is not kept: text that is
 all whitespace to `str::trim` is dropped, not refused, the control characters U+000B, U+000C and
 U+0085 among it.
 
@@ -868,7 +870,8 @@ load, the discard and the unlock among those — before the failure, and from th
 — go with the error in `WithReplies { replies, error }` (§8), by RPC name, in the order sent; the
 answers to the reads, such as the compare and the candidate read of a `rename` or `copy` load, are
 not carried; `error` is the failure, or the `CleanupFailed`
-that carries it. With no request through, the error comes as it is. So a drift caught in phase 2
+that carries it. When none of those four went through, the error comes as it is, also when a read
+did. So a drift caught in phase 2
 is `WithReplies { replies: [discard-changes, unlock], error: Drift { .. } }`.
 
 **Phase 2** commits — but only if the device still shows the same diff, compared **byte for byte**
@@ -1393,7 +1396,7 @@ pub enum NetconfError { // #[non_exhaustive]
  CommittedThenFailed { reply: String, error: Box<NetconfError> }, // the commit succeeded, then a later step failed; reply = the answer to the commit
  CommitUnanswered(Box<NetconfError>), // a commit got no readable answer; inner = what happened
  CleanupFailed { error: Box<NetconfError>, cleanup: Vec<(&'static str, NetconfError)> }, // steps "discard-changes", "unlock"; "close", "disconnect"
- WithReplies { replies: Vec<(&'static str, String)>, error: Box<NetconfError> }, // the answers to the requests that went through around a failure
+ WithReplies { replies: Vec<(&'static str, String)>, error: Box<NetconfError> }, // the answers to the lock, the load, the discard and the unlock that went through around a failure
  CloseFailed { error: Box<NetconfError>, end: Box<SessionEnd> }, // close() failed; end = what the session held
 }
 
@@ -1601,7 +1604,7 @@ the contract:
 
 | Event | Level | When |
 |---|---|---|
-| `ssh_connect_refused` / `ssh_host_key_probe_refused` | warn | `connect` / `observe_host_key` refused before connecting: `reason`, the refusal text, with host and port — and username for `connect` — unless the host or username is what was refused. No start event precedes it |
+| `ssh_connect_refused` / `ssh_host_key_probe_refused` | warn | `connect` / `observe_host_key` refused before connecting: `reason`, the refusal text, with host and port — and username for `connect` — unless the host, the username or the port is what was refused. No start event precedes it |
 | `ssh_connect` / `ssh_connect_failed` | info/warn | `ssh_connect`: the attempt (host, port, username, `ssh_policy`, `host_key = "pinned"`), warn the first time per device under a legacy policy — `LegacyJunos`, or a `Custom` that holds a name `is_legacy` knows. `ssh_connect_failed` (host, port, `ssh_policy`, `error`): the TCP connection or the SSH handshake failed; a timeout, a rejected login or a refused subsystem are reported through their own errors, not this event |
 | `ssh_auth_failed` | warn | authentication rejected (the methods the device named, `partial_success`) |
 | `ssh_session_established` / `ssh_session_closed` | info | session lifecycle; established only once the device has opened the subsystem |
@@ -1686,8 +1689,9 @@ status — does not start it again, in `recv` or in the wait `close` does.
 connects, `connect` refuses — as `Transport(InvalidOptions)` — a missing `host_key`, a `host_key`
 that is not a fingerprint, with
 `the pinned host key is not a fingerprint — it is SHA256: followed by 43 base64 characters, the form observe_host_key() returns. Refused before anything is sent.`,
-a `SshPolicy::Custom` that breaks its rules (§1), `Timeouts` outside their frames, and an empty host or username or one holding a
-control character — a host may not hold whitespace either, and `observe_host_key` checks the host the
+a `SshPolicy::Custom` that breaks its rules (§1), `Timeouts` outside their frames, an empty host or username or one holding a
+control character — a host may not hold whitespace either — and port 0, with `port is 0 — refused
+before anything is sent`; `observe_host_key` checks the host and the port the
 same way. Authentication therefore always has a pinned key; observation has
 its own path. The password is taken out of the `SecretString` right before authentication, into a
 copy that is zeroed on drop; russh makes its own copy internally, which is outside this crate's
@@ -1766,7 +1770,7 @@ decides nothing from it.
   every step answered or one stopped. `Err` is only what `connect` refuses before anything is
   connected, as `Transport(InvalidOptions)` — a missing `host_key` or one that is not a
   fingerprint, a `SshPolicy::Custom` that breaks its rules, `Timeouts` outside their frames, a
-  host or username that cannot be right. Then nothing was checked.
+  host or username that cannot be right, port 0. Then nothing was checked.
 - **Nothing is left behind:** the connection is ended when the check is over, however it ended.
 - **What it holds:** `steps()` are the steps that answered, each with the time it took;
   `stopped()` is the step that did not, with the error — the device's own words in it, redacted,
@@ -1876,4 +1880,7 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
 - A name of your own that is one of the statement names of §7 that are a secret wherever they
   stand (`secret`, `token`, …) is not supported, a community's name excepted: in set format and
   in text on one line it is read as that statement, and what follows it on the line is redacted.
+- A secret XML element is read as a leaf. One that holds another element on the same line —
+  `<authentication-key><x>a</x>b</authentication-key>` — is redacted up to the first closing tag on
+  the line, and the text after it is not.
 

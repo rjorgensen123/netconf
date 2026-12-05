@@ -993,6 +993,32 @@ async fn check_device_refuses_a_custom_that_breaks_its_rules() {
     assert_eq!(invalid_options(check_device(&opts).await), CUSTOM_REFUSED);
 }
 
+/// What port 0 is refused with.
+#[cfg(feature = "russh-transport")]
+const PORT_0_REFUSED: &str = "port is 0 — refused before anything is sent";
+
+/// **Port 0 is refused before connecting** (0.8.0), as `InvalidOptions`, by
+/// `connect()`, `check_device` and `observe_host_key()`. It reached the TCP
+/// connection, and failed there as `Io`.
+#[cfg(feature = "russh-transport")]
+#[tokio::test]
+async fn port_0_is_refused_before_connecting() {
+    use netconf::russh_transport::{RusshTransport, check_device, observe_host_key};
+    use netconf::{ConnectOptions, NetconfTransport, SshPolicy, Timeouts};
+
+    let opts = ConnectOptions {
+        port: 0,
+        ..options()
+    };
+    assert_eq!(
+        invalid_options(RusshTransport::connect(&opts).await),
+        PORT_0_REFUSED
+    );
+    assert_eq!(invalid_options(check_device(&opts).await), PORT_0_REFUSED);
+    let probe = observe_host_key("127.0.0.1", 0, &SshPolicy::Modern, &Timeouts::default()).await;
+    assert_eq!(invalid_options(probe), PORT_0_REFUSED);
+}
+
 /// The fields of one captured event, by name, as text.
 #[cfg(feature = "russh-transport")]
 type Fields = std::collections::BTreeMap<String, String>;
@@ -1099,6 +1125,28 @@ async fn a_connect_refused_for_its_host_does_not_log_the_host() {
     assert!(e.contains_key("reason"), "{e:?}");
     assert!(!e.contains_key("host"), "{e:?}");
     assert!(!e.values().any(|v| v.contains("injected-line")), "{e:?}");
+}
+
+/// **A `connect()` refused for port 0 is one log line** (0.8.0):
+/// `ssh_connect_refused` with the reason, as for a host or username that cannot be
+/// right.
+#[cfg(feature = "russh-transport")]
+#[tokio::test]
+async fn a_connect_refused_for_port_0_is_one_log_line() {
+    use netconf::russh_transport::RusshTransport;
+    use netconf::{ConnectOptions, NetconfTransport};
+
+    let opts = ConnectOptions {
+        port: 0,
+        ..options()
+    };
+    capture_events();
+    let _ = RusshTransport::connect(&opts).await;
+    let events = captured();
+    assert_eq!(events.len(), 1, "{events:?}");
+    let e = &events[0];
+    assert_eq!(e["event"], "ssh_connect_refused", "{e:?}");
+    assert_eq!(e["reason"], PORT_0_REFUSED, "{e:?}");
 }
 
 /// **A refused `observe_host_key()` is one log line**: `ssh_host_key_probe_refused`,

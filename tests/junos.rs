@@ -768,6 +768,37 @@ async fn a_confirmed_commit_comment_outside_printable_ascii_is_not_sent() {
     assert!(!sent.contains("<rpc "), "nothing may be sent: {sent}");
 }
 
+/// **A confirm timeout outside 1 to 65535 minutes is refused before anything is
+/// sent** (0.8.0), as `Policy`, with a text that names it: the commit history is
+/// not read, and the timeout does not go out. 65535 goes out.
+#[tokio::test]
+async fn a_confirm_timeout_outside_1_to_65535_is_refused_before_anything_is_sent() {
+    let (mut s, log) = session(vec![info_before(), ok_reply_any(), info_a()]).await;
+    for minutes in [0, 65536] {
+        match s.commit_confirmed(minutes, None).await {
+            Err(NetconfError::Policy(reason)) => assert_eq!(
+                reason,
+                format!(
+                    "the confirm timeout is {minutes} minutes — it is 1 to 65535 (denied, \
+                     fail-closed)"
+                )
+            ),
+            other => panic!("{minutes}: expected a Policy refusal, got {other:?}"),
+        }
+        let sent = sent_str(&log);
+        assert!(
+            !sent.contains("<rpc "),
+            "{minutes}: nothing may be sent: {sent}"
+        );
+    }
+    s.commit_confirmed(65535, None).await.unwrap();
+    let sent = sent_str(&log);
+    assert!(
+        sent.contains("<confirm-timeout>65535</confirm-timeout>"),
+        "{sent}"
+    );
+}
+
 /// **A commit comment is at most 512 characters** (0.7.0), the most Junos takes on
 /// one line: 512 goes out, 513 is refused, and nothing is sent for it.
 #[tokio::test]
@@ -1251,6 +1282,31 @@ async fn a_filter_is_read_strictly_and_what_was_read_is_what_is_sent() {
         "{}",
         sent_str(&log)
     );
+}
+
+/// **A tab, a carriage return or a line feed written directly in an attribute
+/// value refuses the filter** (0.8.0), as every other control character does. The
+/// XML reader turns the three into a space, and the value went out with one.
+#[tokio::test]
+async fn a_tab_cr_or_lf_written_in_an_attribute_value_refuses_the_filter() {
+    for (c, code) in [('\t', "U+0009"), ('\r', "U+000D"), ('\n', "U+000A")] {
+        let filter = format!("<configuration><interfaces a=\"x{c}y\"/></configuration>");
+        let (mut s, log) = session(vec![text_reply("x")]).await;
+        match s.get_configuration(Some(&filter)).await {
+            Err(NetconfError::Policy(reason)) => assert_eq!(
+                reason,
+                format!(
+                    "get_configuration filter: a control character, {code}, in the value of \
+                     the attribute `a` (denied, fail-closed)"
+                )
+            ),
+            other => panic!("{filter:?}: expected a Policy refusal, got {other:?}"),
+        }
+        assert!(
+            !sent_str(&log).contains("get-configuration"),
+            "{filter:?}: something was sent"
+        );
+    }
 }
 
 /// **What the device returns is redacted before it leaves the crate** (0.5.11) —
@@ -1787,7 +1843,7 @@ async fn the_seconds_of_a_commit_are_in_the_record() {
              </commit-history></commit-information></rpc-reply>"
         ))
     };
-    for (seconds, field) in [("1759485600", "1759485600"), ("007", "007"), ("", "")] {
+    for (seconds, field) in [("1791021600", "1791021600"), ("007", "007"), ("", "")] {
         let (mut s, _log) = session(vec![no_history(), ok_reply_any(), entry(seconds)]).await;
         s.commit_confirmed(5, None).await.unwrap();
         assert_eq!(
@@ -2022,6 +2078,41 @@ async fn a_confirmed_commit_records_its_own_commit_and_nothing_else() {
         Err(NetconfError::Device(_))
     ));
     assert!(!sent_str(&log).contains("<commit-configuration"));
+}
+
+/// **A confirmed commit the session cannot tell as its own says what holds**
+/// (0.8.0): nothing is recorded for it, and the record an earlier
+/// `commit_confirmed` on the session left stays, as its text says.
+#[tokio::test]
+async fn an_unrecorded_confirmed_commit_leaves_the_earlier_record_and_says_so() {
+    let (mut s, _log) = session(vec![
+        info_before(),
+        ok_reply_any(),
+        info_a(),
+        // The second: no new entry after it.
+        info_a(),
+        ok_reply_any(),
+        info_a(),
+    ])
+    .await;
+    s.commit_confirmed(5, None).await.unwrap();
+    let earlier = s.confirmed_commit();
+    assert!(earlier.is_some());
+    match s.commit_confirmed(5, None).await {
+        Err(NetconfError::CommittedThenFailed { error, .. }) => {
+            let text = error.to_string();
+            assert!(
+                text.ends_with(
+                    "Nothing is recorded for it, so the commit that confirms it is not checked \
+                     against it; a record an earlier `commit_confirmed` on this session left \
+                     stays"
+                ),
+                "{text}"
+            );
+        }
+        other => panic!("expected CommittedThenFailed, got {other:?}"),
+    }
+    assert_eq!(s.confirmed_commit(), earlier);
 }
 
 /// **A commit the session refuses is not unanswered** (0.7.0). On a session that is

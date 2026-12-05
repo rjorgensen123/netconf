@@ -309,6 +309,16 @@ fn check_target(host: &str, username: Option<&str>) -> Result<(), String> {
     }
 }
 
+/// Refuse port 0 (0.8.0), where [`check_target`] refuses a host or username, and
+/// in the same form: no device answers on it.
+fn check_port(port: u16) -> Result<(), String> {
+    if port == 0 {
+        Err("port is 0 — refused before anything is sent".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 /// Whether `pin` has the form of a fingerprint (0.7.0): `SHA256:` followed by
 /// exactly 43 characters from `A–Z a–z 0–9 + /`, the base64 of 32 bytes without
 /// padding. The last character carries only four bits, so it is one of
@@ -894,8 +904,10 @@ impl RusshTransport {
         progress: &mut Progress,
     ) -> Result<Self, NetconfError> {
         // First, before the host and username go into the log events below. Its
-        // refusal is logged without them.
-        if let Err(reason) = check_target(&opts.host, Some(opts.username.as_str())) {
+        // refusal is logged without them. Port 0 is refused here too (0.8.0).
+        if let Err(reason) = check_target(&opts.host, Some(opts.username.as_str()))
+            .and_then(|()| check_port(opts.port))
+        {
             tracing::warn!(
                 event = "ssh_connect_refused",
                 reason = %reason,
@@ -1619,7 +1631,7 @@ impl NetconfTransport for RusshTransport {
 /// `connect`, counted from the start, and never past `total`. Running out is
 /// `Timeout { op: "ssh-connect" }`, or `Timeout { op: "session-ttl" }` when `total` is what ran
 /// out. A host, policy or `timeouts` it refuses before connecting is
-/// `Transport(InvalidOptions)` (0.7.0).
+/// `Transport(InvalidOptions)` (0.7.0), and so is port 0 (0.8.0).
 ///
 /// It pins nothing. It *returns* a fingerprint; the step from observed to approved
 /// belongs to the consumer, and requires a person.
@@ -1630,8 +1642,8 @@ pub async fn observe_host_key(
     timeouts: &crate::transport::Timeouts,
 ) -> Result<String, NetconfError> {
     // First, before the host goes into the log events below. Its refusal is
-    // logged without it.
-    if let Err(reason) = check_target(host, None) {
+    // logged without it. Port 0 is refused here too (0.8.0).
+    if let Err(reason) = check_target(host, None).and_then(|()| check_port(port)) {
         tracing::warn!(
             event = "ssh_host_key_probe_refused",
             reason = %reason,
@@ -2010,8 +2022,8 @@ impl std::fmt::Display for DeviceCheck {
 /// error `connect` would have returned, are in it. `Err` is only what `connect`
 /// refuses before anything is connected, as `Transport(InvalidOptions)` — no pinned
 /// host key or one that is not a fingerprint, a `Custom` policy that breaks its
-/// rules, time limits out of range, a host or username that cannot be right: then
-/// nothing was checked.
+/// rules, time limits out of range, a host or username that cannot be right, port
+/// 0 (0.8.0): then nothing was checked.
 ///
 /// **Nothing is left behind.** The connection is ended when the check is over,
 /// however it ended.
