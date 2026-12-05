@@ -11,13 +11,6 @@ yanked = "deny"
 # An unmaintained crate anywhere in the tree fails the check, not only a direct
 # dependency: cargo-deny's own default covers the direct ones alone.
 unmaintained = "all"
-ignore = [
-    # chrono is marked as unmaintained; the advisory reports no vulnerability. It
-    # is in the lockfile through russh-util, which depends on it only on wasm32,
-    # so no native build of this crate compiles it. The entry goes when russh no
-    # longer brings chrono in.
-    { id = "RUSTSEC-2026-0543", reason = "unmaintained, no vulnerability — a wasm32-only dependency of russh-util, not compiled in a native build" },
-]
 
 [licenses]
 allow = [

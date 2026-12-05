@@ -1,10 +1,10 @@
 [package]
 name = "netconf"
-version = "0.8.0-rc2"
+version = "0.8.0-rc3"
 edition = "2024"
-# The crate follows the newest stable Rust and asks for it (since 0.7.0): 1.100.0,
+# The crate follows the newest stable Rust and asks for it (since 0.7.0): 1.100.1,
 # with edition 2024. The dependencies alone would need 1.89.
-rust-version = "1.100.0"
+rust-version = "1.100.1"
 license = "MIT OR Apache-2.0"
 description = "Pre-release (beta). Narrow asynchronous NETCONF client for Junos: RFC 6241/6242 framing, a pluggable transport, a default-deny configuration filter with read redaction, and atomic compare-then-commit."
 repository = "https://github.com/rjorgensen123/netconf"
@@ -22,7 +22,7 @@ publish = ["crates-io"]
 # krypto: only the secret types, and only where they appear in the public API.
 # It comes from crates.io, as published: no `path`, so no build depends on a local
 # checkout, and no `registry`, so the packaged crate names no other source.
-krypto = "0.9"
+krypto = "0.10.0-rc1"
 async-trait = "0.1"
 bytes = "1"
 quick-xml = "0.42"
@@ -34,19 +34,21 @@ tracing = "0.1"
 # The russh transport (real SSH against a device) is feature-gated, so offline
 # tests against MockTransport do not have to pull in russh or tokio.
 #
-# russh 0.65 since 0.7.0: the 0.64 line does not get the security fixes that
-# came with 0.65.0. At least 0.65.4 since 0.8.0: it has the client-side security
-# fixes of 0.65.3 and 0.65.4, and it takes `rsa` 0.10.
+# At least russh 0.66.0: it has the fixes for the advisories GHSA-x27v-4rm5-89m6
+# and GHSA-x28r-6p66-v6mv, and no 0.65 release has them.
 #
-# `default-features = false` is not decoration: russh 0.65's defaults include
+# `default-features = false` is not decoration: russh's defaults include
 # aws-lc-rs, which would put a second cryptographic backend in the tree next to
 # the ring backend the rest of the stack uses. We pick ring explicitly.
 #
-# `rsa` covers RSA host keys, which are common on Junos; `flate2` is SSH
-# compression and is a russh default. `dsa` covers DSA host keys (`ssh-dss`),
-# which `LegacyJunos` offers for old Junos. `des` is DELIBERATELY absent (since
-# 0.3.2): 3des-cbc protected nothing.
-russh = { version = "0.65.4", optional = true, default-features = false, features = ["ring", "rsa", "flate2", "dsa"] }
+# russh 0.66 puts the optional algorithms behind features. The list turns on
+# exactly the ones the crate had before: the DH, ECDH and ML-KEM key exchanges,
+# the SHA-1 key exchanges and MACs that `LegacyJunos` offers, the AES ciphers,
+# ECDSA, RSA and DSA host keys, and `flate2` for compression. Every name a policy
+# can offer is among them; the ML-KEM key exchange is built as before, and no
+# policy offers it. `cipher-3des` is DELIBERATELY absent (since 0.3.2): 3des-cbc
+# protected nothing.
+russh = { version = "0.66.0", optional = true, default-features = false, features = ["ring", "flate2", "kex-dh", "kex-ecdh", "kex-mlkem", "hash-sha1", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "key-ecdsa", "key-rsa", "key-dsa"] }
 tokio = { version = "1", features = ["net", "io-util", "time", "sync", "macros", "rt"], optional = true }
 # Zeroizes the transient copy of the password we have to make before russh takes
 # it (feature-gated, same as the transport itself).

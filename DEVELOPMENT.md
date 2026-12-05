@@ -170,10 +170,10 @@ against the code.
 
 `Cargo.lock` is committed, and CI lints, tests and documents with `--locked`. The `deny` job runs
 `cargo deny check` against `deny.toml`, with every feature on: advisories (yanked crates refused,
-and an unmaintained crate anywhere in the tree; one exception, with its reason), a license allow
-list, banned crates (`aws-lc-rs`, `aws-lc-sys`) and sources. `Cargo.toml` gives the reason beside
-the dependencies that need one: russh is taken with `default-features = false`, and krypto comes
-from crates.io as published, with no `path` and no `registry`.
+and an unmaintained crate anywhere in the tree), a license allow list, banned crates (`aws-lc-rs`,
+`aws-lc-sys`) and sources. `Cargo.toml` gives the reason beside the dependencies that need one:
+russh is taken with `default-features = false`, and krypto comes from crates.io as published, with
+no `path` and no `registry`.
 
 **A new crate gets a row in `THIRD_PARTY_LICENSES.md`.** Guard: the tests in
 `tests/third_party.rs`, which fail when a crate in `Cargo.lock` has no row, a row names a crate

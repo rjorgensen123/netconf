@@ -27,18 +27,15 @@ without features), `netconf with russh-transport` (only a build with that featur
 | aegis | MIT | netconf |
 | aes | MIT OR Apache-2.0 | netconf |
 | aes-gcm | Apache-2.0 OR MIT | netconf |
-| android_system_properties | MIT OR Apache-2.0 | netconf with russh-transport |
 | argon2 | MIT OR Apache-2.0 | netconf |
 | async-trait | MIT OR Apache-2.0 | netconf |
 | autocfg | Apache-2.0 OR MIT | tests and build only |
 | base16ct | Apache-2.0 OR MIT | netconf |
 | base64ct | Apache-2.0 OR MIT | netconf |
-| bcrypt-pbkdf | MIT OR Apache-2.0 | netconf with russh-transport |
 | bitflags | MIT OR Apache-2.0 | netconf with russh-transport |
 | blake2 | MIT OR Apache-2.0 | netconf |
 | block-buffer | MIT OR Apache-2.0 | netconf |
 | block-padding | MIT OR Apache-2.0 | netconf with russh-transport |
-| blowfish | MIT OR Apache-2.0 | netconf with russh-transport |
 | bumpalo | MIT OR Apache-2.0 | netconf with russh-transport |
 | byteorder | Unlicense OR MIT | netconf with russh-transport |
 | bytes | MIT | netconf |
@@ -48,11 +45,9 @@ without features), `netconf with russh-transport` (only a build with that featur
 | cfg_aliases | MIT | tests and build only |
 | chacha20 | MIT OR Apache-2.0 | netconf |
 | chacha20poly1305 | Apache-2.0 OR MIT | netconf |
-| chrono | MIT OR Apache-2.0 | netconf with russh-transport |
 | cipher | MIT OR Apache-2.0 | netconf |
 | cmov | Apache-2.0 OR MIT | netconf |
 | const-oid | Apache-2.0 OR MIT | netconf |
-| core-foundation-sys | MIT OR Apache-2.0 | netconf with russh-transport |
 | cpubits | MIT OR Apache-2.0 | netconf |
 | cpufeatures | MIT OR Apache-2.0 | netconf |
 | crc32fast | MIT OR Apache-2.0 | netconf with russh-transport |
@@ -90,26 +85,23 @@ without features), `netconf with russh-transport` (only a build with that featur
 | getrandom | MIT OR Apache-2.0 | netconf |
 | ghash | Apache-2.0 OR MIT | netconf |
 | group | MIT/Apache-2.0 | netconf |
-| hex | MIT OR Apache-2.0 | netconf with russh-transport |
 | hex-literal | MIT OR Apache-2.0 | netconf with russh-transport |
 | hkdf | MIT OR Apache-2.0 | netconf |
 | hmac | MIT OR Apache-2.0 | netconf |
 | hybrid-array | MIT OR Apache-2.0 | netconf |
-| iana-time-zone | MIT OR Apache-2.0 | netconf with russh-transport |
-| iana-time-zone-haiku | MIT OR Apache-2.0 | netconf with russh-transport |
 | inout | MIT OR Apache-2.0 | netconf |
 | js-sys | MIT OR Apache-2.0 | netconf with russh-transport |
-| keccak | Apache-2.0 OR MIT | netconf with russh-transport |
-| kem | Apache-2.0 OR MIT | netconf with russh-transport |
+| keccak | Apache-2.0 OR MIT | netconf |
+| kem | Apache-2.0 OR MIT | netconf |
 | krypto | MIT OR Apache-2.0 | netconf |
 | libc | MIT OR Apache-2.0 | netconf |
 | log | MIT OR Apache-2.0 | netconf with russh-transport |
-| md5 | Apache-2.0 OR MIT | netconf with russh-transport |
 | memchr | Unlicense OR MIT | netconf |
 | miniz_oxide | MIT OR Zlib OR Apache-2.0 | netconf with russh-transport |
 | mio | MIT | netconf with russh-transport |
-| ml-kem | Apache-2.0 OR MIT | netconf with russh-transport |
-| module-lattice | Apache-2.0 OR MIT | netconf with russh-transport |
+| ml-dsa | Apache-2.0 OR MIT | not built |
+| ml-kem | Apache-2.0 OR MIT | netconf |
+| module-lattice | Apache-2.0 OR MIT | netconf |
 | nix | MIT | netconf with russh-transport |
 | num-bigint | MIT OR Apache-2.0 | netconf with russh-transport |
 | num-integer | MIT OR Apache-2.0 | netconf with russh-transport |
@@ -120,12 +112,10 @@ without features), `netconf with russh-transport` (only a build with that featur
 | p521 | Apache-2.0 OR MIT | netconf with russh-transport |
 | pageant | Apache-2.0 | netconf with russh-transport |
 | password-hash | MIT OR Apache-2.0 | netconf |
-| pbkdf2 | MIT OR Apache-2.0 | netconf with russh-transport |
 | pem-rfc7468 | Apache-2.0 OR MIT | netconf |
 | phc | Apache-2.0 OR MIT | netconf |
 | pin-project-lite | Apache-2.0 OR MIT | netconf |
 | pkcs1 | Apache-2.0 OR MIT | netconf with russh-transport |
-| pkcs5 | Apache-2.0 OR MIT | netconf with russh-transport |
 | pkcs8 | Apache-2.0 OR MIT | netconf |
 | poly1305 | Apache-2.0 OR MIT | netconf |
 | polyval | Apache-2.0 OR MIT | netconf |
@@ -145,8 +135,6 @@ without features), `netconf with russh-transport` (only a build with that featur
 | russh-util | Apache-2.0 | netconf with russh-transport |
 | rustc_version | MIT OR Apache-2.0 | tests and build only |
 | rustversion | MIT OR Apache-2.0 | tests and build only |
-| salsa20 | MIT OR Apache-2.0 | netconf with russh-transport |
-| scrypt | MIT OR Apache-2.0 | netconf with russh-transport |
 | sec1 | Apache-2.0 OR MIT | netconf |
 | semver | MIT OR Apache-2.0 | tests and build only |
 | serde | MIT OR Apache-2.0 | not built |
@@ -155,8 +143,8 @@ without features), `netconf with russh-transport` (only a build with that featur
 | serdect | Apache-2.0 OR MIT | not built |
 | sha1 | MIT OR Apache-2.0 | netconf with russh-transport |
 | sha2 | MIT OR Apache-2.0 | netconf |
-| sha3 | MIT OR Apache-2.0 | netconf with russh-transport |
-| shake | MIT OR Apache-2.0 | netconf with russh-transport |
+| sha3 | MIT OR Apache-2.0 | netconf |
+| shake | MIT OR Apache-2.0 | netconf |
 | shlex | MIT OR Apache-2.0 | tests and build only |
 | signature | Apache-2.0 OR MIT | netconf |
 | simd-adler32 | MIT | netconf with russh-transport |
@@ -164,7 +152,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | socket2 | MIT OR Apache-2.0 | netconf with russh-transport |
 | softaes | MIT | netconf |
 | spki | Apache-2.0 OR MIT | netconf |
-| sponge-cursor | MIT OR Apache-2.0 | netconf with russh-transport |
+| sponge-cursor | MIT OR Apache-2.0 | netconf |
 | ssh-cipher | Apache-2.0 OR MIT | netconf with russh-transport |
 | ssh-encoding | Apache-2.0 OR MIT | netconf with russh-transport |
 | ssh-key | Apache-2.0 OR MIT | netconf with russh-transport |
@@ -187,6 +175,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | wasm-bindgen-macro | MIT OR Apache-2.0 | netconf with russh-transport |
 | wasm-bindgen-macro-support | MIT OR Apache-2.0 | netconf with russh-transport |
 | wasm-bindgen-shared | MIT OR Apache-2.0 | netconf with russh-transport |
+| web-time | MIT OR Apache-2.0 | netconf with russh-transport |
 | windows | MIT OR Apache-2.0 | netconf with russh-transport |
 | windows-collections | MIT OR Apache-2.0 | netconf with russh-transport |
 | windows-core | MIT OR Apache-2.0 | netconf with russh-transport |
@@ -209,6 +198,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | windows_x86_64_gnullvm | MIT OR Apache-2.0 | netconf with russh-transport |
 | windows_x86_64_msvc | MIT OR Apache-2.0 | netconf with russh-transport |
 | wnaf | Apache-2.0 OR MIT | netconf |
+| x-wing | Apache-2.0 OR MIT | netconf |
 | x25519-dalek | BSD-3-Clause | netconf |
 | zeroize | Apache-2.0 OR MIT | netconf |
 | zlib-rs | Zlib | not built |

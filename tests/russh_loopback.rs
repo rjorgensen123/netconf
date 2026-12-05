@@ -108,7 +108,7 @@ fn test_dsa_host_key() -> russh::keys::PrivateKey {
             .step_by(2)
             .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
             .collect();
-        Mpint::from_positive_bytes(&bytes)
+        Mpint::from_bytes(&bytes).unwrap()
     };
     let public = DsaPublicKey::new(number(p), number(q), number(g), number(y)).unwrap();
     let private = DsaPrivateKey::new(number(x)).unwrap();

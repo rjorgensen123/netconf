@@ -1,7 +1,7 @@
-# netconf — API contract (v0.8.0-rc1)
+# netconf — API contract (v0.8.0-rc3)
 
-**The version is a floor: v0.8.0-rc1 is the LOWEST netconf this contract describes.** Every netconf
-from 0.8.0-rc1 onwards has what is written here. 0.8.0-rc1 is where the public surface last changed, so
+**The version is a floor: v0.8.0-rc3 is the LOWEST netconf this contract describes.** Every netconf
+from 0.8.0-rc3 onwards has what is written here. 0.8.0-rc3 is where the public surface last changed, so
 the contract starts there and describes nothing older. The number is raised only when the public surface
 itself changes — to the crate version at that moment — and stands still while it does not, however
 many releases pass in between. A contract *newer* than the crate it describes would promise
@@ -45,7 +45,7 @@ across that span; the problems live in **SSH negotiation** and **reply parsing**
 framing and the error model are the core, not RPC building.
 
 **No YANG layer, no multivendor abstraction.** `#![forbid(unsafe_code)]` — zero `unsafe`.
-Device passwords are taken **exclusively** as `krypto::SecretString` (krypto 0.9) —
+Device passwords are taken **exclusively** as `krypto::SecretString` (krypto 0.10.0-rc1) —
 secrets never cross the API boundary as plain text; that is type-enforced, not a convention.
 
 ## Root exports — 1:1 with `lib.rs`
@@ -1630,7 +1630,7 @@ pub enum Verdict { Ok, Slow, VerySlow, Dead, NoContact } // #[non_exhaustive]
 NETCONF runs as the **`netconf` subsystem** on the SSH session (RFC 6242); `port` is SSH's own.
 `connect` returns only once the device has **answered** the subsystem request with a yes, or sent
 data, which only a running subsystem does.
-russh 0.65 returns from the request as soon as it is queued, so the transport reads the answer
+russh 0.66 returns from the request as soon as it is queued, so the transport reads the answer
 itself, under `Timeouts::connect` and the session deadline (`Timeout { op: "ssh-subsystem" }`).
 
 **The fingerprint format** is `SHA256:<base64 without padding>` — the form the `ssh` client shows.
@@ -1827,7 +1827,7 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
 - There is no keepalive.
 - Policy enforcement reads set payloads only: a `Text` or `Xml` load — and `prepare_change` with
   either — requires `all_free(Rwd)`.
-- russh 0.65 has no `hmac-md5`: a device that offers only that cannot be reached through
+- russh 0.66 has no `hmac-md5`: a device that offers only that cannot be reached through
   `RusshTransport`.
 - What a device writes on the subsystem's stderr is free text, and the redaction takes what it
   knows the shape of (§7). A secret written there in a form the filter does not know reaches the

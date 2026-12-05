@@ -7,6 +7,35 @@ Every notable change to this crate is recorded here. The format follows
 > **Note:** before 1.0 the API can change between minor versions. `docs/API.md` names the
 > version its contract applies from, and that number moves only when the public surface does.
 
+## [0.8.0-rc3]
+
+### Security
+
+- 2026-12-05 — russh 0.66.0 is the lowest russh the crate takes; the entry of 2026-11-22 names 0.65.4.
+  It has the fixes for GHSA-x27v-4rm5-89m6 and GHSA-x28r-6p66-v6mv, which no 0.65 release has. netconf
+  was open to neither: it asks for no host certificate and does not use russh's agent.
+- 2026-12-05 — The lockfile has pin-project-lite 0.2.19; its author withdrew 0.2.7 to 0.2.18 for a
+  soundness fault. russh no longer brings chrono in, so the exception for RUSTSEC-2026-0543 in
+  `deny.toml` is gone; the entry of 2026-11-21 on it was written before this.
+
+### Changed
+
+- 2026-12-05 — **Breaking.** The version is 0.8.0-rc3, a third release candidate, and it requires krypto
+  0.10.0-rc1: `Auth::Password` takes that krypto's `SecretString`, so a caller asks for
+  `krypto = "0.10.0-rc1"` as well. What netconf uses from krypto is unchanged in it. The contract in
+  `docs/API.md` applies from 0.8.0-rc3; the entry of 2026-11-22 that keeps it at 0.8.0-rc1 was written
+  before this.
+- 2026-12-05 — `rust-version` is 1.100.1, so a consumer needs Rust 1.100.1. The lockfile has the newest
+  versions its requirements allow, and CI fetches cargo-deny 0.22.3. krypto 0.10 brings x-wing, ml-kem
+  and what they need into every build; netconf calls neither.
+- 2026-12-05 — russh 0.66 puts most algorithms behind features, and the crate turns on the ones it had:
+  a policy can offer what it could before. Two things differ towards a device: the cipher is chosen
+  per direction (RFC 4253, section 7.1), and an RSA or DSA host key whose numbers carry extra leading
+  zero bytes, refused before, is read and has the fingerprint of the key without them.
+- 2026-12-05 — **Breaking for some callers.** russh no longer turns on Tokio's multi-thread runtime: a
+  program that uses `#[tokio::main]` and got `rt-multi-thread` through this crate asks for it in its
+  own `tokio` dependency.
+
 ## [0.8.0-rc2]
 
 ### Security
