@@ -68,6 +68,10 @@ Every notable change to this crate is recorded here. The format follows
   one left stays, and `DeviceError::other` keeps the device's order. The doc comments, the guide and
   the filter document are corrected where they said what `docs/API.md` had been corrected for, and
   `docs/API.md` names one more known limit of the secret filter.
+- 2026-12-05 — The crate requires krypto 0.10.0-rc2, so a caller asks for `krypto = "0.10.0-rc2"`; the
+  entry above of the same day names 0.10.0-rc1. What netconf uses from krypto is unchanged in it. It
+  brings ml-dsa into every build, which netconf does not call. The lockfile has russh 0.66.1 and
+  zerocopy 0.8.66.
 
 ## [0.8.0-rc2]
 

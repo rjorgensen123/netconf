@@ -100,7 +100,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | memchr | Unlicense OR MIT | netconf |
 | miniz_oxide | MIT OR Zlib OR Apache-2.0 | netconf with russh-transport |
 | mio | MIT | netconf with russh-transport |
-| ml-dsa | Apache-2.0 OR MIT | not built |
+| ml-dsa | Apache-2.0 OR MIT | netconf |
 | ml-kem | Apache-2.0 OR MIT | netconf |
 | module-lattice | Apache-2.0 OR MIT | netconf |
 | nix | MIT | netconf with russh-transport |
