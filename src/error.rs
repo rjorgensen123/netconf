@@ -271,9 +271,14 @@ pub struct SshMessages {
     /// has a field of its own for it — by
     /// [`take_stderr`](crate::NetconfSession::take_stderr) when nothing failed,
     /// and what is left when the session closes, in
-    /// [`SessionEnd::ssh`](crate::session::SessionEnd::ssh). A line is handed over
+    /// [`SessionEnd::ssh`](crate::session::SessionEnd::ssh) — also when the device
+    /// ends it without answering `<close-session/>` (0.8.0). A line is handed over
     /// when the device has ended it; one it has not ended waits for the end of
-    /// the session.
+    /// the session, a hello that does not come included (0.8.0). It reaches no
+    /// one when the device's hello cannot be used, at `connect` or `establish` —
+    /// `check_device` has it in its report — when a session is dropped without
+    /// `close`, and when `check_device` runs out of its own time while closing
+    /// after a close the device did not answer.
     ///
     /// It is free text from the device, and it is treated as sensitive: redacted
     /// with [`redact_secrets`](crate::redact::redact_secrets) whatever the policy,

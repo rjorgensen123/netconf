@@ -809,6 +809,105 @@ async fn a_close_with_something_said_over_ssh_is_not_clean() {
     }
 }
 
+/// A transport that hands out its pieces, then ends the read with a `Closed` whose
+/// `ssh.stderr` is `wrote` — a device that closes the channel instead of answering
+/// `<close-session/>` — and when it is closed returns `at_close`.
+struct ClosesHavingWritten {
+    inbound: std::collections::VecDeque<Vec<u8>>,
+    wrote: &'static str,
+    at_close: fn() -> Result<netconf::error::SshMessages, netconf::NetconfError>,
+}
+
+#[async_trait::async_trait]
+impl netconf::NetconfTransport for ClosesHavingWritten {
+    async fn connect(_: &netconf::ConnectOptions) -> Result<Self, netconf::NetconfError> {
+        unreachable!("built directly and handed to establish")
+    }
+    async fn send(&mut self, _: &[u8]) -> Result<(), netconf::NetconfError> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Result<bytes::Bytes, netconf::NetconfError> {
+        match self.inbound.pop_front() {
+            Some(piece) => Ok(piece.into()),
+            None => Err(netconf::NetconfError::Transport(
+                netconf::TransportError::Closed {
+                    detail: "the device closed the netconf subsystem".into(),
+                    partial: String::new(),
+                    ssh: Box::new(netconf::error::SshMessages {
+                        stderr: Some(self.wrote.into()),
+                        ..Default::default()
+                    }),
+                },
+            )),
+        }
+    }
+    async fn close(self) -> Result<netconf::error::SshMessages, netconf::NetconfError> {
+        (self.at_close)()
+    }
+}
+
+/// What a device that closes the channel instead of answering writes on stderr.
+const WROTE_AT_THE_CLOSE: &str = "netconf: shutting down";
+
+/// **What the device wrote on stderr as it closed instead of answering
+/// `<close-session/>` is in the `SessionEnd`**, for any transport (0.8.0).
+#[tokio::test]
+async fn a_close_without_an_answer_hands_over_what_the_device_wrote_on_stderr() {
+    let t = ClosesHavingWritten {
+        inbound: vec![hello(false)].into(),
+        wrote: WROTE_AT_THE_CLOSE,
+        at_close: || Ok(Default::default()),
+    };
+    let s = NetconfSession::establish(t, true).await.unwrap();
+    let end = s.close().await.expect("the device ended the session");
+    assert_eq!(end.ssh.stderr.as_deref(), Some(WROTE_AT_THE_CLOSE));
+}
+
+/// **When the transport's close hands over stderr text as well, both are in the
+/// `SessionEnd`, in the order the device wrote them** (0.8.0).
+#[tokio::test]
+async fn a_close_without_an_answer_joins_what_the_transports_close_hands_over() {
+    let t = ClosesHavingWritten {
+        inbound: vec![hello(false)].into(),
+        wrote: WROTE_AT_THE_CLOSE,
+        at_close: || {
+            Ok(netconf::error::SshMessages {
+                stderr: Some("netconf: bye".into()),
+                ..Default::default()
+            })
+        },
+    };
+    let s = NetconfSession::establish(t, true).await.unwrap();
+    let end = s.close().await.expect("the device ended the session");
+    assert_eq!(
+        end.ssh.stderr.as_deref(),
+        Some("netconf: shutting down\\nnetconf: bye")
+    );
+}
+
+/// **When closing the transport then fails, what the device wrote on stderr is in
+/// the `SessionEnd` of the `CloseFailed`** (0.8.0).
+#[tokio::test]
+async fn a_close_without_an_answer_keeps_the_text_when_closing_the_transport_fails() {
+    let t = ClosesHavingWritten {
+        inbound: vec![hello(false)].into(),
+        wrote: WROTE_AT_THE_CLOSE,
+        at_close: || {
+            Err(netconf::NetconfError::Transport(
+                netconf::TransportError::Io("broken pipe".into()),
+            ))
+        },
+    };
+    let s = NetconfSession::establish(t, true).await.unwrap();
+    match s.close().await {
+        Err(netconf::NetconfError::CloseFailed { error, end }) => {
+            assert!(error.to_string().contains("broken pipe"), "{error}");
+            assert_eq!(end.ssh.stderr.as_deref(), Some(WROTE_AT_THE_CLOSE));
+        }
+        other => panic!("expected CloseFailed, got {other:?}"),
+    }
+}
+
 /// A transport that hands out its pieces, and when it is closed returns `said` as
 /// what the device said over SSH.
 struct SaysOverSsh {

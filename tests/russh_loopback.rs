@@ -69,7 +69,28 @@ enum Device {
     HelloThenExplainsAndStalls,
     /// Has only a DSA host key, so offers only `ssh-dss`, and opens the subsystem.
     DsaHostKey,
+    /// Sends its hello when the subsystem opens, and at `<close-session/>` writes on
+    /// stderr why, then closes the channel: no answer, no exit status.
+    HelloThenExplainsAndCloses,
+    /// Sends its hello when the subsystem opens, and at `<close-session/>` writes on
+    /// stderr why, then sends EOF and nothing more.
+    HelloThenExplainsAndSendsEof,
+    /// Writes on stderr with its hello, and at `<close-session/>` writes on stderr
+    /// why, then closes the channel like `HelloThenExplainsAndCloses`.
+    ChattyThenExplainsAndCloses,
+    /// Writes on stderr why, then sends a hello without capabilities.
+    ExplainsThenSendsAnUnusableHello,
+    /// Opens the subsystem, writes on stderr a line it does not end, and never sends
+    /// a hello.
+    WritesAnUnendedLine,
+    /// Opens the subsystem, writes on stderr a line it ends and then one it does not
+    /// end, and never sends a hello.
+    WritesAnEndedThenAnUnendedLine,
 }
+
+/// What the devices that write and never send a hello write last on stderr: a line
+/// with no line end.
+const UNENDED: &str = "netconf: waiting for the database";
 
 /// What the devices that explain themselves write on stderr: a line to read, and
 /// one with a secret in it.
@@ -137,6 +158,12 @@ impl Device {
             Device::HelloThenSilent => "hello-then-silent",
             Device::HelloThenExplainsAndStalls => "hello-then-explains-and-stalls",
             Device::DsaHostKey => "dsa-host-key",
+            Device::HelloThenExplainsAndCloses => "hello-then-explains-and-closes",
+            Device::HelloThenExplainsAndSendsEof => "hello-then-explains-and-sends-eof",
+            Device::ChattyThenExplainsAndCloses => "chatty-then-explains-and-closes",
+            Device::ExplainsThenSendsAnUnusableHello => "explains-then-sends-an-unusable-hello",
+            Device::WritesAnUnendedLine => "writes-an-unended-line",
+            Device::WritesAnEndedThenAnUnendedLine => "writes-an-ended-then-an-unended-line",
         }
     }
 }
@@ -216,15 +243,34 @@ impl russh::server::Handler for Handler {
             Device::ClosesCleanly
             | Device::Chatty
             | Device::HelloThenSilent
-            | Device::HelloThenExplainsAndStalls => {
+            | Device::HelloThenExplainsAndStalls
+            | Device::HelloThenExplainsAndCloses
+            | Device::HelloThenExplainsAndSendsEof
+            | Device::ChattyThenExplainsAndCloses => {
                 session.channel_success(channel)?;
-                if let Device::Chatty = self.device {
+                if let Device::Chatty | Device::ChattyThenExplainsAndCloses = self.device {
                     session.extended_data(channel, 1, &b"warning: chatty-hello\n"[..])?;
                 }
                 let hello = "<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">\
                              <capabilities><capability>urn:ietf:params:xml:ns:netconf:base:1.0\
                              </capability></capabilities><session-id>9</session-id></hello>]]>]]>";
                 session.data(channel, hello.as_bytes())
+            }
+            Device::ExplainsThenSendsAnUnusableHello => {
+                session.channel_success(channel)?;
+                session.extended_data(channel, 1, EXPLANATION.as_bytes())?;
+                let hello = "<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">\
+                             <session-id>9</session-id></hello>]]>]]>";
+                session.data(channel, hello.as_bytes())
+            }
+            Device::WritesAnUnendedLine => {
+                session.channel_success(channel)?;
+                session.extended_data(channel, 1, UNENDED.as_bytes())
+            }
+            Device::WritesAnEndedThenAnUnendedLine => {
+                session.channel_success(channel)?;
+                session.extended_data(channel, 1, &b"netconf: starting\n"[..])?;
+                session.extended_data(channel, 1, UNENDED.as_bytes())
             }
         }
     }
@@ -301,6 +347,18 @@ impl russh::server::Handler for Handler {
                 if data.windows(13).any(|w| w == b"close-session") =>
             {
                 session.extended_data(channel, 1, EXPLANATION.as_bytes())?;
+            }
+            Device::HelloThenExplainsAndCloses | Device::ChattyThenExplainsAndCloses
+                if data.windows(13).any(|w| w == b"close-session") =>
+            {
+                session.extended_data(channel, 1, EXPLANATION.as_bytes())?;
+                session.close(channel)?;
+            }
+            Device::HelloThenExplainsAndSendsEof
+                if data.windows(13).any(|w| w == b"close-session") =>
+            {
+                session.extended_data(channel, 1, EXPLANATION.as_bytes())?;
+                session.eof(channel)?;
             }
             Device::DataAfterEof => {
                 session.eof(channel)?;
@@ -1649,6 +1707,135 @@ async fn a_device_check_out_of_time_at_the_request_carries_what_the_device_wrote
         other => panic!("expected the request to run out of time, got {other:?}"),
     }
     assert_eq!(check.stderr(), None);
+}
+
+/// Connect to `device`, run the hello exchange and close the session: what
+/// `close()` hands over, and it must be `Ok`.
+async fn close_against(device: Device, timeouts: Timeouts) -> netconf::session::SessionEnd {
+    let opts = start(device, timeouts).await;
+    let transport = RusshTransport::connect(&opts)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the device opens the subsystem");
+    let s = netconf::NetconfSession::establish(transport, false)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the hello exchange");
+    tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .expect("close outlived its budget")
+        .map_err(|e| e.to_string())
+        .expect("the device ended the session")
+}
+
+/// **A device that writes on stderr why, then sends only EOF and goes silent instead
+/// of answering `<close-session/>`, has its text handed over by the close** (0.8.0):
+/// the read that runs out after the EOF ends the session.
+#[tokio::test]
+async fn a_close_answered_with_eof_alone_hands_over_what_the_device_wrote_on_stderr() {
+    let timeouts = Timeouts {
+        per_rpc: Duration::from_secs(1),
+        ..Timeouts::default()
+    };
+    let end = close_against(Device::HelloThenExplainsAndSendsEof, timeouts).await;
+    assert_explained(end.ssh.stderr.as_deref().expect("what the device wrote"));
+}
+
+/// **What `take_stderr` handed over before the close is not handed over again by a
+/// close without an answer** (0.8.0): each piece once.
+#[tokio::test]
+async fn a_close_without_an_answer_hands_over_each_piece_once() {
+    let opts = start(Device::ChattyThenExplainsAndCloses, Timeouts::default()).await;
+    let transport = RusshTransport::connect(&opts)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the device opens the subsystem");
+    let mut s = netconf::NetconfSession::establish(transport, false)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the hello exchange");
+    assert_eq!(s.take_stderr().as_deref(), Some("warning: chatty-hello"));
+    let end = tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .expect("close outlived its budget")
+        .map_err(|e| e.to_string())
+        .expect("the device ended the session");
+    let text = end.ssh.stderr.expect("what the device wrote at the close");
+    assert!(!text.contains("chatty-hello"), "handed over twice: {text}");
+    assert_explained(&text);
+}
+
+/// **A device check against a device that closes instead of answering
+/// `<close-session/>` reports what it wrote on stderr** (0.8.0), and the check is
+/// as for a device that answers.
+#[tokio::test]
+async fn a_device_check_reports_what_a_device_that_closes_without_an_answer_wrote() {
+    use netconf::russh_transport::{Verdict, check_device};
+    let opts = start(Device::HelloThenExplainsAndCloses, Timeouts::default()).await;
+    let check = tokio::time::timeout(Duration::from_secs(20), check_device(&opts))
+        .await
+        .expect("the check outlived its limit")
+        .map_err(|e| e.to_string())
+        .expect("the check was started");
+    assert_eq!(check.verdict(), Verdict::Ok, "{check}");
+    assert!(check.stopped().is_none(), "{check}");
+    assert_explained(check.stderr().expect("what the device wrote"));
+}
+
+/// **A device check that stops at a hello it cannot use reports what the device
+/// wrote on stderr** (0.8.0): the error has no place for it.
+#[tokio::test]
+async fn a_device_check_stopped_at_an_unusable_hello_reports_what_the_device_wrote() {
+    use netconf::russh_transport::{CheckStep, check_device};
+    let opts = start(
+        Device::ExplainsThenSendsAnUnusableHello,
+        Timeouts::default(),
+    )
+    .await;
+    let check = tokio::time::timeout(Duration::from_secs(20), check_device(&opts))
+        .await
+        .expect("the check outlived its limit")
+        .map_err(|e| e.to_string())
+        .expect("the check was started");
+    match check.stopped() {
+        Some((CheckStep::Hello, NetconfError::Protocol { detail, .. })) => {
+            assert!(detail.contains("without capabilities"), "{detail}");
+        }
+        other => panic!("expected the hello to stop it, got {other:?}"),
+    }
+    assert_explained(check.stderr().expect("what the device wrote"));
+}
+
+/// **A hello that does not come gives a timeout that carries all the device wrote
+/// on stderr, the line it had not ended included** (0.8.0), in the order written:
+/// the session ends there, so nothing more can come.
+#[tokio::test]
+async fn a_hello_that_does_not_come_carries_the_line_the_device_had_not_ended() {
+    let timeouts = Timeouts {
+        per_rpc: Duration::from_secs(1),
+        ..Timeouts::default()
+    };
+    let ended_then_unended = format!("netconf: starting\\n{UNENDED}");
+    for (device, wrote) in [
+        (Device::WritesAnUnendedLine, UNENDED.to_string()),
+        (Device::WritesAnEndedThenAnUnendedLine, ended_then_unended),
+    ] {
+        let opts = start(device, timeouts).await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(20),
+            netconf::NetconfSession::<RusshTransport>::connect(&opts),
+        )
+        .await
+        .expect("connect outlived its budget");
+        match result {
+            Err(NetconfError::Timeout { op, stderr, .. }) => {
+                assert_eq!(op, "rpc-recv", "{wrote}");
+                assert_eq!(stderr, wrote);
+            }
+            Err(e) => panic!("expected Timeout, got {e}"),
+            Ok(_) => panic!("a device that sent no hello opened a session"),
+        }
+    }
 }
 
 /// **A read has one clock** (0.7.0). The limit used to start again for every

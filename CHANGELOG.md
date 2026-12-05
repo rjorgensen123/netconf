@@ -39,6 +39,10 @@ Every notable change to this crate is recorded here. The format follows
   program that uses `#[tokio::main]` and got `rt-multi-thread` through this crate asks for it in its
   own `tokio` dependency.
 - 2026-12-05 — `docs/API.md` is checked against the code and corrected where the two differed.
+- 2026-12-05 — What a device wrote on stderr was lost when it ended the session without answering
+  `<close-session/>`. It is now in `SessionEnd::ssh.stderr`, and in `stderr()` of `check_device`, which
+  also has it when the hello cannot be used. A hello that does not come carries the line the device had
+  not ended. `docs/API.md` (§8) names the cases where the text still reaches no one.
 
 ## [0.8.0-rc2]
 

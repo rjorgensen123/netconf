@@ -21,7 +21,9 @@ use tokio::time::timeout;
 
 use crate::error::{ExitSignal, NetconfError, SshDisconnect, SshMessages, TransportError};
 use crate::framing::DEFAULT_MAX_MESSAGE;
-use crate::transport::{Auth, ConnectOptions, NetconfTransport, ReplyBudget, SshPolicy, Timeouts};
+use crate::transport::{
+    Auth, ConnectOptions, Ending, NetconfTransport, ReplyBudget, SshPolicy, Timeouts,
+};
 use crate::wire::printable;
 
 /// russh's text for an error, through the filter: the transport has no policy to
@@ -1430,6 +1432,15 @@ impl NetconfTransport for RusshTransport {
             .take(false)
     }
 
+    /// All that is left, the line the device has not ended included: the session
+    /// ends here, so nothing more can come (0.8.0).
+    fn take_stderr_at_end(&mut self, _ending: Ending) -> Option<String> {
+        self.stderr
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take(true)
+    }
+
     async fn recv(&mut self) -> Result<Bytes, NetconfError> {
         // One clock for the whole read (0.7.0). The limit used to start again for
         // every message on the channel, and the ones that carry no data — stderr,
@@ -1928,11 +1939,16 @@ impl DeviceCheck {
         self.banner.as_deref()
     }
 
-    /// What the device wrote on the subsystem's stderr during the check, when the
-    /// check ran to its end and the device wrote something. A device that answers
+    /// What the device wrote on the subsystem's stderr during the check and the
+    /// error of [`stopped`](Self::stopped) does not carry, when it wrote something.
+    /// When the check ran to its end, that is all of it: a device that answers
     /// every step can still be saying that something is wrong. When the check
-    /// stopped, the text is in the error of [`stopped`](Self::stopped). Redacted and
-    /// printable — see [`SshMessages::stderr`].
+    /// stopped at the hello with an error that has no place for the text — a hello
+    /// it cannot use — it is the text, the line the device had not ended included
+    /// (0.8.0). When it stopped otherwise, the text is in the error — but for a
+    /// check that ran out of its own time while closing after the device ended the
+    /// session without answering: what the device wrote as it ended is in neither.
+    /// Redacted and printable — see [`SshMessages::stderr`].
     pub fn stderr(&self) -> Option<&str> {
         self.stderr.as_deref()
     }
@@ -2061,7 +2077,12 @@ pub async fn check_device(opts: &ConnectOptions) -> Result<DeviceCheck, NetconfE
 
     let session = match timeout(left(), NetconfSession::establish(transport, true)).await {
         Ok(Ok(session)) => session,
-        Ok(Err(e)) => return Ok(stop(check, progress, CheckStep::Hello, e)),
+        // What the error does not carry is still in the store; the check ends here,
+        // so all of it goes in the report (0.8.0).
+        Ok(Err(e)) => {
+            check.stderr = all_stderr();
+            return Ok(stop(check, progress, CheckStep::Hello, e));
+        }
         Err(_) => {
             let e = NetconfError::timeout("rpc-recv", limit, WHILE_WAITING_FOR_HELLO);
             let e = with_stderr(e, all_stderr());

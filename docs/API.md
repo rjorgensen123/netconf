@@ -102,6 +102,7 @@ pub trait NetconfTransport: Send + Sized {
  async fn close(self) -> Result<SshMessages, NetconfError>; // what the device said over SSH; empty when not SSH
  fn take_stderr(&mut self) -> Option<String> { None } // what the device wrote on stderr, not handed over yet; redacted and printable
  #[doc(hidden)] fn reply_budget(&mut self, _budget: ReplyBudget) {} // sealed, see below
+ #[doc(hidden)] fn take_stderr_at_end(&mut self, _ending: Ending) -> Option<String> { self.take_stderr() } // sealed, see below
 }
 ```
 
@@ -119,6 +120,11 @@ module and cannot be named outside the crate, so outside it the method can be ne
 overridden, and it is not part of the surface: an implementation outside the crate needs nothing
 for it. `RusshTransport` applies `per_commit` through it. A transport implemented outside the crate is
 never told which RPC is a commit, so whatever it does with `Timeouts` applies to every RPC alike.
+
+**`take_stderr_at_end` is sealed** the same way, by `Ending` (0.8.0). When the hello exchange times
+out, the session takes through it all that is left of the device's stderr and adds it to the
+`stderr` of that `Timeout`. The default hands over what `take_stderr` does; `RusshTransport` hands
+over the line the device has not ended as well.
 
 ```rust
 pub struct ConnectOptions {
@@ -411,7 +417,7 @@ transport's read budget, then closes the transport, and returns a **`SessionEnd`
 ```rust
 pub struct SessionEnd { // netconf::session::SessionEnd
  pub warnings: Vec<DeviceError>, // every warning the session held, in the device's order
- pub ssh: SshMessages, // what the device said over SSH, as the transport returned it closing
+ pub ssh: SshMessages, // what the device said over SSH, as the transport returned it closing; in stderr, first what the device wrote as it ended without answering (0.8.0)
 }
 ```
 
@@ -422,7 +428,8 @@ the `also` of the `Device` error in `CloseFailed`, as for any reply. `ssh`
 is what the transport's `close` returns, with the device's secrets redacted unless the policy lets
 them through: the login banner, the subsystem's exit status or signal, a disconnect message; and
 in `stderr`, what the device wrote on the subsystem's stderr and no error or `take_stderr` had
-handed over (§8);
+handed over, beginning with what it wrote as it ended the session without answering
+`<close-session/>` (0.8.0; §8);
 empty for a transport that is not SSH. What goes wrong is reported as for any request: a send that fails, a reply that does not
 come in time or is left incomplete (`Timeout`, or `Closed` with `partial`), a reply that cannot be
 read or is not the answer to this request (`Protocol`), and an `<rpc-error>`, the device refusing
@@ -431,9 +438,10 @@ message incomplete, or said something over SSH as it ended: an exit status or si
 disconnect message, is then the answer, and it is reported as the `Closed` that carries it. The
 login banner was said at the login and does not count. The transport is closed either way, and
 **every failure is `CloseFailed { error, end }`**: the error, and the `SessionEnd`, so
-the warnings reach the caller then too; when closing the transport fails, `end.ssh` is empty and
-what the device said is in that error. When both the close-session and closing the transport
-fail, `error` is `CleanupFailed` with the step `"close"`.
+the warnings reach the caller then too; when closing the transport fails, what the device said is
+in that error, and `end.ssh` is empty but for `stderr`, which holds what the device wrote as it
+ended the session without answering `<close-session/>`, when it did (0.8.0). When both the
+close-session and closing the transport fail, `error` is `CleanupFailed` with the step `"close"`.
 
 **`hello()`** returns the device's `<hello>` whole, as it sent it, with its secrets
 redacted unless the policy lets them through. The session reads the capabilities — one in CDATA
@@ -1467,14 +1475,18 @@ it concerns, each piece once:
 | the device closed the channel or the connection, or a send found it gone | `Closed`, in `ssh.stderr` |
 | a request ran out of time | `Timeout::stderr` |
 | the request went well | `NetconfSession::take_stderr()` |
-| the session closes | `SessionEnd::ssh.stderr`, or `ssh.stderr` of the `Closed` a failed close gives |
-| `check_device` ran to its end | `DeviceCheck::stderr()`; when it stopped, the error of `stopped()` as above |
+| the session closes, also when the device ends it without answering `<close-session/>` (0.8.0) | `SessionEnd::ssh.stderr`, in `CloseFailed` too, or `ssh.stderr` of the `Closed` a failed close gives |
+| `check_device` ran to its end | `DeviceCheck::stderr()`; when it stopped, the error of `stopped()` as above, and `DeviceCheck::stderr()` what that error has no place for: a hello it cannot use (0.8.0) |
 
 What is not taken with `take_stderr` goes with the next error that carries it — a `Timeout`, or a
 transport error that finds the channel or the connection gone — or with the close; a `Device`,
 `Protocol` or `Policy` error carries none. A line is handed
 over when the device has ended it; one it has not ended waits for the end of the session — a
-refusal, a closed connection, the close — where nothing more can come.
+refusal, a closed connection, a hello that does not come (0.8.0), the close — where nothing more
+can come. The text reaches no one in three cases: a hello that cannot be used at `connect` or
+`establish`, whose `Protocol` error has no place for it (`check_device` has it in `stderr()`); a
+session dropped without `close()`; and a `check_device` whose own clock runs out while the
+transport is being closed, after the device ended the session without answering `<close-session/>`.
 
 It is free text from the device, and it is treated as sensitive:
 
@@ -1646,7 +1658,7 @@ impl DeviceCheck {
  pub fn capabilities(&self) -> &[String]; // of its hello
  pub fn session_id(&self) -> Option<u64>; // of its hello
  pub fn banner(&self) -> Option<&str>; // shown before the login, redacted
- pub fn stderr(&self) -> Option<&str>; // what the device wrote on the subsystem's stderr during a check that ran to its end (§8)
+ pub fn stderr(&self) -> Option<&str>; // what the device wrote on the subsystem's stderr and the error of stopped() does not carry (§8)
 }
 pub enum CheckStep { Tcp, Ssh, Login, Netconf, Hello, Request } // #[non_exhaustive]
 pub enum Verdict { Ok, Slow, VerySlow, Dead, NoContact } // #[non_exhaustive]
@@ -1762,8 +1774,10 @@ decides nothing from it.
   when the check stopped on it; `capabilities()` and `session_id()` once the hello has come;
   `banner()` when the check ran to its end, and `stderr()` then, when the device wrote on the
   subsystem's stderr; when the check stopped, that text is in the error where the error carries
-  it (§8). A `Timeout` the check builds itself at `Hello` or `Request` carries it in `stderr`, a
-  line the device has not ended included, since the check ends there (0.7.0).
+  it (§8), and in `stderr()` where it does not: at a hello the check cannot use, the line the
+  device had not ended included (0.8.0). A `Timeout` the check builds itself at `Hello` or
+  `Request`, or one the session returns at `Hello` (0.8.0), carries it in `stderr`, a line the
+  device has not ended included, since the check ends there (0.7.0).
 
 The report is always whole, and is read at three levels:
 

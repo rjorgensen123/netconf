@@ -8,7 +8,7 @@ use bytes::Bytes;
 use crate::error::{DeviceError, NetconfError, SshMessages, TransportError};
 use crate::framing::{Decoder, Framing, encode};
 use crate::rpc;
-use crate::transport::{ConnectOptions, NetconfTransport, ReplyBudget};
+use crate::transport::{ConnectOptions, Ending, NetconfTransport, ReplyBudget};
 use crate::wire::{bytes_as_text, printable};
 
 /// A NETCONF session: one per connection, no pooling.
@@ -180,11 +180,13 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// transport that is not SSH.
     ///
     /// A request that fails brings the text in its error — `Timeout` and
-    /// `Closed` — and [`close`](Self::close) hands over what is left. This is for
-    /// the request that went well while the device wrote something all the same:
-    /// call it after a request to get what came during it. Each piece is handed
-    /// over once; what is not taken here goes with the next error, or with the
-    /// close.
+    /// `Closed` — and [`close`](Self::close) hands over what is left, also when
+    /// the device ends the session without answering `<close-session/>` (0.8.0).
+    /// This is for the request that went well while the device wrote something
+    /// all the same: call it after a request to get what came during it. Each
+    /// piece is handed over once; what is not taken here goes with the next error,
+    /// or with the close. A session dropped without `close` hands over nothing
+    /// more.
     ///
     /// The text is free text from the device and is treated as sensitive: redacted
     /// whatever the policy, made printable, never logged, and capped — see
@@ -238,13 +240,23 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // play until both sides have announced base:1.1.
         let hello = rpc::client_hello(offer_1_1);
         let mut decoder = Decoder::new(Framing::Eom);
-        transport
+        // A hello that does not come ends the session before it began, so what is
+        // left of the device's stderr goes with the error (0.8.0).
+        if let Err(e) = transport
             .send(&encode(Framing::Eom, hello.as_bytes()))
             .await
-            .map_err(|e| with_partial(e, &decoder))?;
+        {
+            return Err(with_stderr_at_end(
+                with_partial(e, &decoder),
+                &mut transport,
+            ));
+        }
 
         // Read the peer's hello, which is always end-of-message framed.
-        let peer = read_message(&mut transport, &mut decoder).await?;
+        let peer = match read_message(&mut transport, &mut decoder).await {
+            Ok(peer) => peer,
+            Err(e) => return Err(with_stderr_at_end(e, &mut transport)),
+        };
         // What came instead of text goes with the error, every byte of it (0.5.13).
         let peer_xml = String::from_utf8(peer).map_err(|e| {
             NetconfError::protocol_with("hello is not valid UTF-8", bytes_as_text(e.as_bytes()))
@@ -612,7 +624,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// the device refusing. A device that ends the session without replying has
     /// ended it — unless it left a message incomplete, or said something over SSH as
     /// it ended (an exit status or signal, a disconnect message); then that is the
-    /// answer, and it is reported. The transport is closed either way. Every
+    /// answer, and it is reported. What it wrote on stderr as it ended is no answer:
+    /// it is in the `SessionEnd`, before what the transport hands over (0.8.0).
+    /// The transport is closed either way. Every
     /// failure is [`CloseFailed`](NetconfError::CloseFailed), carrying the error
     /// and the `SessionEnd`, so the warnings reach the caller then too; when the
     /// close-session and the closing of the transport both fail, the error is
@@ -628,11 +642,15 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // came back would be read as its answer. The transport is closed, and what
         // the device still sends on the way — the late answer, if it comes — is
         // what the transport hands over.
+        let mut wrote_as_it_ended = None;
         let answered = if self.unanswered.is_some() {
             Ok(())
         } else {
             match self.close_session().await {
-                Ok(()) => Ok(()),
+                Ok(wrote) => {
+                    wrote_as_it_ended = wrote;
+                    Ok(())
+                }
                 Err(e) => Err(self.filtered(e)),
             }
         };
@@ -649,6 +667,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
             }
             Err(e) => Err(filter(e)),
         };
+        // What the device wrote on stderr as it ended the session without an answer
+        // came before what the transport hands over as it closes (0.8.0).
+        end.ssh.stderr = joined_stderr(wrote_as_it_ended, end.ssh.stderr.take());
         let error = match (answered, closed) {
             (Ok(()), Ok(())) => return Ok(end),
             (Ok(()), Err(e)) | (Err(e), Ok(())) => e,
@@ -664,8 +685,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
     }
 
     /// Send `<close-session/>` and read the device's answer — see
-    /// [`close`](Self::close).
-    async fn close_session(&mut self) -> Result<(), NetconfError> {
+    /// [`close`](Self::close). `Ok` holds what the device wrote on stderr as it
+    /// ended the session without answering, as the transport gave it; `None` when
+    /// it answered or wrote nothing (0.8.0).
+    async fn close_session(&mut self) -> Result<Option<String>, NetconfError> {
         // `close-session` is an ordinary request, whatever was sent before it.
         self.transport.reply_budget(ReplyBudget::PerRpc);
         self.msg_id += 1;
@@ -691,6 +714,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // an exit status or signal, or a disconnect message, is the answer then, and
         // goes to the caller (0.5.13). The login banner was said at the login, not
         // at the end, and does not count.
+        //
+        // What it wrote on stderr as it ended is no answer either, and goes with the
+        // close (0.8.0).
         let reply = match read_message(&mut self.transport, &mut self.decoder).await {
             Ok(reply) => reply,
             Err(NetconfError::Transport(TransportError::Closed { partial, ssh, .. }))
@@ -699,11 +725,11 @@ impl<T: NetconfTransport> NetconfSession<T> {
                     && ssh.exit_signal.is_none()
                     && ssh.disconnect.is_none() =>
             {
-                return Ok(());
+                return Ok(ssh.stderr);
             }
             Err(e) => return Err(e),
         };
-        self.take_reply(reply).map(|_| ())
+        self.take_reply(reply).map(|_| None)
     }
 }
 
@@ -722,6 +748,10 @@ pub struct SessionEnd {
     /// message — with the device's secrets redacted unless the policy lets them
     /// through. Empty for a transport that is not SSH, and when closing the
     /// transport failed: then it is in that error.
+    ///
+    /// When the device ended the session without answering `<close-session/>`,
+    /// `stderr` begins with what it wrote on stderr as it ended, and holds that
+    /// also when closing the transport failed (0.8.0).
     pub ssh: SshMessages,
 }
 
@@ -821,6 +851,30 @@ fn with_partial(e: NetconfError, decoder: &Decoder) -> NetconfError {
             })
         }
         other => other,
+    }
+}
+
+/// `e` with all that is left of what the device wrote on stderr put after the text
+/// it carries, when `e` is a timeout of a session that ends before it began
+/// (0.8.0). Every other error is returned as it is, and nothing is taken for it.
+fn with_stderr_at_end<T: NetconfTransport>(mut e: NetconfError, transport: &mut T) -> NetconfError {
+    if let NetconfError::Timeout { stderr, .. } = &mut e {
+        let carried = Some(std::mem::take(stderr));
+        *stderr = joined_stderr(carried, transport.take_stderr_at_end(Ending)).unwrap_or_default();
+    }
+    e
+}
+
+/// Two texts the device wrote on stderr as one, `first` before `then`, joined by a
+/// line break written out as `\n`, as the transport writes one in the text it
+/// hands over (0.8.0). One alone is returned as it is, and no line break goes next
+/// to an empty one.
+fn joined_stderr(first: Option<String>, then: Option<String>) -> Option<String> {
+    match (first, then) {
+        (Some(first), Some(then)) if first.is_empty() => Some(then),
+        (Some(first), Some(then)) if then.is_empty() => Some(first),
+        (Some(first), Some(then)) => Some(format!("{first}\\n{then}")),
+        (first, then) => first.or(then),
     }
 }
 

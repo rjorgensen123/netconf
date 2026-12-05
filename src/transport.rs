@@ -50,7 +50,10 @@ pub trait NetconfTransport: Send + Sized {
     ///
     /// The session hands the text on as it gets it, here and in the errors: a
     /// transport that has such text redacts it and makes it printable itself, as
-    /// `RusshTransport` does.
+    /// `RusshTransport` does. Where the session joins two such texts — at a close
+    /// the device ended without answering `<close-session/>`, and at a hello that
+    /// did not come — it puts a line break written out as `\n` between them
+    /// (0.8.0).
     fn take_stderr(&mut self) -> Option<String> {
         None
     }
@@ -64,13 +67,29 @@ pub trait NetconfTransport: Send + Sized {
     /// overrides it to apply [`Timeouts::per_commit`] to the commit RPCs.
     #[doc(hidden)]
     fn reply_budget(&mut self, _budget: sealed::ReplyBudget) {}
+
+    /// **Crate-internal, and sealed.** All that the device has written on stderr
+    /// and this transport has not handed over yet, for a session that ends before
+    /// it began: the session asks for it when the hello exchange times out, and
+    /// puts it in that `Timeout` (0.8.0). It does no I/O.
+    ///
+    /// Sealed as [`reply_budget`](Self::reply_budget) is, by its argument's type,
+    /// so it is not part of the surface. The default hands over what
+    /// [`take_stderr`](Self::take_stderr) does. `RusshTransport` overrides it to
+    /// hand over the line the device has not ended as well.
+    #[doc(hidden)]
+    fn take_stderr_at_end(&mut self, _ending: sealed::Ending) -> Option<String> {
+        self.take_stderr()
+    }
 }
 
-/// The session's hook into the transport's timing, kept off the public surface.
+/// The session's hooks into the transport, kept off the public surface.
 ///
-/// [`ReplyBudget`](sealed::ReplyBudget) is `pub` so that the public trait may take
-/// it, but it sits in a private module, so no code outside the crate can name it.
-/// That is what seals [`NetconfTransport::reply_budget`].
+/// [`ReplyBudget`](sealed::ReplyBudget) and [`Ending`](sealed::Ending) are `pub`
+/// so that the public trait may take them, but they sit in a private module, so no
+/// code outside the crate can name them. That is what seals
+/// [`NetconfTransport::reply_budget`] and [`NetconfTransport::take_stderr_at_end`]
+/// (0.8.0).
 mod sealed {
     /// Which of the session's time budgets a request and its reply run under. The
     /// session names it; the transport turns it into a duration with
@@ -84,9 +103,14 @@ mod sealed {
         /// `commit_confirmed`, and so the commit inside `confirm_commit`.
         PerCommit,
     }
+
+    /// The session saying that it ends here (0.8.0): what seals
+    /// `NetconfTransport::take_stderr_at_end`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Ending;
 }
 
-pub(crate) use sealed::ReplyBudget;
+pub(crate) use sealed::{Ending, ReplyBudget};
 
 /// Authentication. **Password only**, per user, against RADIUS or TACACS+. SSH keys
 /// are deliberately *not* used. The password is accepted solely as a
