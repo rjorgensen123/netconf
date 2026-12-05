@@ -1353,6 +1353,97 @@ fn a_rollback_is_a_read_of_the_whole_configuration_and_compare_names_only_a_roll
     }
 }
 
+/// The refusal of a command keyword written in another case.
+fn command_keyword_refusal(written: &str, keyword: &str) -> String {
+    format!(
+        "keywords are lowercase, as the device reads them: `{written}` is not `{keyword}` \
+         (denied, fail-closed)"
+    )
+}
+
+/// **`ephemeral-configuration` is lowercase only** (0.8.0): in another case, a prefix
+/// too, it is refused rather than passed as an ordinary `show`.
+#[test]
+fn ephemeral_configuration_in_another_case_is_refused() {
+    let p = ConfigPolicy::with_default_floor();
+    for (cmd, written) in [
+        (
+            "show EPHEMERAL-CONFIGURATION system",
+            "EPHEMERAL-CONFIGURATION",
+        ),
+        ("show Ephemeral-configuration", "Ephemeral-configuration"),
+        ("show EPHEM", "EPHEM"),
+    ] {
+        let e = p
+            .check_command(cmd)
+            .expect_err(&format!("{cmd} was let through"));
+        assert_eq!(
+            e,
+            command_keyword_refusal(written, "ephemeral-configuration"),
+            "{cmd}"
+        );
+    }
+}
+
+/// **`instance` and `merge` after `show ephemeral-configuration` are lowercase only**
+/// (0.8.0), prefixes too; the name after `instance` is the caller's and keeps its case.
+#[test]
+fn instance_and_merge_in_another_case_are_refused() {
+    let p = ConfigPolicy::with_default_floor();
+    for (cmd, written, keyword) in [
+        (
+            "show ephemeral-configuration MERGE system",
+            "MERGE",
+            "merge",
+        ),
+        (
+            "show ephemeral-configuration INSTANCE i1 system",
+            "INSTANCE",
+            "instance",
+        ),
+        (
+            "show ephemeral-configuration Inst i1 system",
+            "Inst",
+            "instance",
+        ),
+    ] {
+        let e = p
+            .check_command(cmd)
+            .expect_err(&format!("{cmd} was let through"));
+        assert_eq!(e, command_keyword_refusal(written, keyword), "{cmd}");
+    }
+    assert_eq!(
+        p.check_command("show ephemeral-configuration instance MERGE interfaces"),
+        p.check_command("show ephemeral-configuration instance i1 interfaces"),
+    );
+}
+
+/// **`system` and `rollback` in `show system rollback` are lowercase only** (0.8.0):
+/// in another case, prefixes too, the refusal names the first word that is not.
+#[test]
+fn system_rollback_in_another_case_is_refused_naming_the_word() {
+    let p = ConfigPolicy::with_default_floor();
+    for (cmd, written, keyword) in [
+        ("show SYSTEM rollback 1", "SYSTEM", "system"),
+        ("show system ROLLBACK 1", "ROLLBACK", "rollback"),
+        ("show Sys Roll 1", "Sys", "system"),
+    ] {
+        let e = p
+            .check_command(cmd)
+            .expect_err(&format!("{cmd} was let through"));
+        assert_eq!(e, command_keyword_refusal(written, keyword), "{cmd}");
+    }
+}
+
+/// **`show SYSTEM uptime` is an ordinary `show`**: the case rule for `system` holds
+/// only where the next word makes the command a rollback.
+#[test]
+fn system_in_another_case_without_rollback_is_an_ordinary_show() {
+    ConfigPolicy::with_default_floor()
+        .check_command("show SYSTEM uptime")
+        .expect("not a configuration read");
+}
+
 /// **The line and paragraph separators refuse a set payload as a control character
 /// does**: a line break to some readers, none to `str::lines`.
 #[test]

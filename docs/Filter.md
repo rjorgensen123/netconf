@@ -271,9 +271,12 @@ Where the gate applies:
   `None` is the whole configuration.
 - **`show configuration <tree>`** and **`show ephemeral-configuration [instance <name>] [merge]
   <tree>`** — the first word of the path is the tree. Junos abbreviations are honoured on the
-  refusing side, so `show conf sys` is a read of `system`.
+  refusing side, so `show conf sys` is a read of `system`. `configuration`,
+  `ephemeral-configuration` and its `instance` and `merge` are lowercase only: in another case,
+  abbreviated too, they refuse the command.
 - **`show system rollback <n>`** shows a previous configuration whole, and is a read of the whole
-  configuration.
+  configuration. Its two keywords are lowercase only: in another case, abbreviated too, as in
+  `show SYSTEM rollback 1`, they refuse the command.
 
 Under `all_free` every read is open.
 

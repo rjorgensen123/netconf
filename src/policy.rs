@@ -619,7 +619,9 @@ impl ConfigPolicy {
     /// Keywords are compared exactly, as the device reads them (0.5.11): `show`,
     /// `configuration` and its prefixes, and the pipe names are lowercase, and a
     /// command grant matches the command's words as written. `SHOW` and `| MATCH`
-    /// used to be folded to lowercase and let through.
+    /// used to be folded to lowercase and let through. `ephemeral-configuration` with
+    /// its `instance` and `merge`, and `system` and `rollback` in `show system
+    /// rollback`, are held to the same rule, their prefixes included (0.8.0).
     ///
     /// `show system rollback …` shows a previous configuration whole, and is a read
     /// of the whole configuration (0.5.11): it needs a read grant on every sensitive
@@ -717,8 +719,11 @@ impl ConfigPolicy {
         }
         // `show configuration <tree>` reads configuration, so the read grants apply.
         // The refusing side is prefix-tolerant («conf» ≙ «configuration») — fail-closed.
-        // The keyword is lowercase, as the device reads it; a prefix in another case
-        // is refused rather than read as an ordinary `show` the device might accept.
+        // The keywords of the three reads below are lowercase, as the device reads
+        // them: one in another case, a prefix too, is refused rather than read as an
+        // ordinary `show` the device might accept. That holds for `configuration`, and
+        // since 0.8.0 for `ephemeral-configuration`, `instance`, `merge`, `system` and
+        // `rollback`.
         if let Some(second) = toks.get(1) {
             if "configuration".starts_with(second) {
                 let path: Vec<String> = toks[2..].iter().map(|t| t.to_string()).collect();
@@ -739,11 +744,30 @@ impl ConfigPolicy {
                     match rest.first() {
                         Some(t) if "instance".starts_with(t) => rest = rest.get(2..).unwrap_or(&[]),
                         Some(t) if "merge".starts_with(t) => rest = &rest[1..],
-                        _ => break,
+                        Some(t) => {
+                            let lower = t.to_ascii_lowercase();
+                            if let Some(keyword) = ["instance", "merge"]
+                                .into_iter()
+                                .find(|k| k.starts_with(lower.as_str()))
+                            {
+                                return Err(format!(
+                                    "keywords are lowercase, as the device reads them: `{t}` is \
+                                     not `{keyword}` (denied, fail-closed)"
+                                ));
+                            }
+                            break;
+                        }
+                        None => break,
                     }
                 }
                 let path: Vec<String> = rest.iter().map(|t| t.to_string()).collect();
                 return self.check_config_read(&path);
+            }
+            if "ephemeral-configuration".starts_with(second.to_ascii_lowercase().as_str()) {
+                return Err(format!(
+                    "keywords are lowercase, as the device reads them: `{second}` is not \
+                     `ephemeral-configuration` (denied, fail-closed)"
+                ));
             }
             // `show system rollback <n>` shows a previous configuration whole: a read
             // of the whole configuration, sensitive trees included. Prefix-tolerant on
@@ -754,6 +778,20 @@ impl ConfigPolicy {
                     .is_some_and(|third| "rollback".starts_with(third))
             {
                 return self.check_config_read(&[]);
+            }
+            if "system".starts_with(second.to_ascii_lowercase().as_str())
+                && let Some(third) = toks.get(2)
+                && "rollback".starts_with(third.to_ascii_lowercase().as_str())
+            {
+                let (written, keyword) = if "system".starts_with(second) {
+                    (third, "rollback")
+                } else {
+                    (second, "system")
+                };
+                return Err(format!(
+                    "keywords are lowercase, as the device reads them: `{written}` is not \
+                     `{keyword}` (denied, fail-closed)"
+                ));
             }
         }
         Ok(())

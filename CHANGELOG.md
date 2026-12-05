@@ -17,6 +17,9 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-05 — The lockfile has pin-project-lite 0.2.19; its author withdrew 0.2.7 to 0.2.18 for a
   soundness fault. russh no longer brings chrono in, so the exception for RUSTSEC-2026-0543 in
   `deny.toml` is gone; the entry of 2026-11-21 on it was written before this.
+- 2026-12-05 — `show system rollback` and `show ephemeral-configuration` written in another case than
+  lowercase passed the read gate as an ordinary `show`. They are refused now, as `show CONFIGURATION`
+  is, and so are `instance` and `merge` in another case.
 
 ### Changed
 

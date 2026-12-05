@@ -790,9 +790,12 @@ second word is a prefix of `configuration` — `conf`, even `c` — the rest is 
 the read gate, and no tree means the whole configuration; the prefix in another case is refused the
 same way. `show system rollback <n>` shows a previous configuration whole and is a read of the whole
 configuration, the two keywords matched as prefixes on the refusal side like
-`configuration` — `show sys rollback 1` too. `show ephemeral-configuration [instance
+`configuration` — `show sys rollback 1` too — and refused the same way in another case, the
+refusal naming the first of the two that is not lowercase: `keywords are lowercase, as the device
+reads them: `SYSTEM` is not `system` …`. `show ephemeral-configuration [instance
 <name>] [merge] [<tree>]` is a configuration read and judged as `show configuration <tree>` is,
-`ephemeral-configuration`, `instance` and `merge` matched as prefixes. Any other command needs an `allow_command` grant whose words are the
+`ephemeral-configuration`, `instance` and `merge` matched as prefixes; each of the three in
+another case, a prefix too, is refused the same way. Any other command needs an `allow_command` grant whose words are the
 command's first words, compared as written, or `all_free(Rwd)`;
 `read_only` and `all_free(Ro)` refuse it whatever is granted; a blank grant grants nothing. An
 empty command is refused.
@@ -801,7 +804,9 @@ The other refusals read: `operational command outside the rule set: only `show .
 default (got `<word>`) …`; `read-only: only `show ...` is permitted — `<word>` is refused whatever is
 granted (denied, fail-closed)`; `a pipe (`|`) is only valid on `show` — `<word>` takes none (denied,
 fail-closed)`; `the pipe `| <name>` is not a read-only filter …`; `keywords are lowercase, as the
-device reads them: `<word>` is not `configuration` (denied, fail-closed)`; and `empty operational
+device reads them: `<word>` is not `<keyword>` (denied, fail-closed)`, the keyword being
+`configuration`, `ephemeral-configuration`, `instance`, `merge`, `system` or `rollback`; and
+`empty operational
 command`. Under `all_deny` a session refuses with its own text (§2), and `all-deny: nothing is
 permitted — no command (denied, fail-closed)` comes only from calling `ConfigPolicy::check_command`
 directly.
