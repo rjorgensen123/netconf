@@ -21,6 +21,10 @@ Every notable change to this crate is recorded here. The format follows
   lowercase passed the read gate as an ordinary `show`. They are refused now, as `show CONFIGURATION`
   is, and so are `instance` and `merge` in another case.
 
+- 2026-12-05 — `SshPolicy::Modern`, and so `LegacyJunos`, offers five post-quantum hybrid key
+  exchanges first: `mlkem768x25519-sha256`, `sntrup761x25519-sha512` and its `@openssh.com` name,
+  `mlkem1024nistp384-sha384` and `mlkem768nistp256-sha256` (RFC 10042, RFC 9941). A device that has
+  none of them negotiates as before, and `Custom` may name them.
 - 2026-12-05 — A hello that ends with an element left open is refused, as a reply is. A tab, a
   carriage return or a line feed written directly in a filter's attribute value refuses the filter;
   the XML reader turned them into a space.
@@ -49,6 +53,8 @@ Every notable change to this crate is recorded here. The format follows
   not ended. `docs/API.md` (§8) names the cases where the text still reaches no one.
 - 2026-12-05 — **Breaking for some callers.** `commit_confirmed` refuses a timeout outside 1 to 65535
   minutes, the range Juniper documents, and port 0 is refused before connecting.
+- 2026-12-05 — russh gets the features `kex-mlkem-nistp` and `kex-sntrup` for the key exchanges
+  above. Seven crates come in with them, `sntrup-kem` 0.1.0-rc.0 among them.
 - 2026-12-05 — The text of `CommittedThenFailed` from `commit_confirmed` says that a record an earlier
   one left stays, and `DeviceError::other` keeps the device's order. The doc comments, the guide and
   the filter document are corrected where they said what `docs/API.md` had been corrected for, and

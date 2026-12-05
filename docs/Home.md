@@ -78,6 +78,10 @@ an ordinary string.
 forbidden** — the span we support requires them. But they are **visible**: the library can tell you
 when one of them is in use, so you can log it. And the choice is made **per box**, never globally.
 
+**About post-quantum key exchange:** the `Modern` SSH policy offers the post-quantum hybrid key
+exchanges first, ML-KEM (RFC 10042) and sntrup761 (RFC 9941) each joined with a classical one,
+and a box that has none of them negotiates as before.
+
 `#![forbid(unsafe_code)]` — the library contains zero `unsafe`.
 
 ## How it is meant to be used

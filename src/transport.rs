@@ -178,6 +178,12 @@ pub fn is_legacy(algorithm: &str) -> bool {
 /// releases remain reachable. No policy offers 3DES (removed in 0.3.2). The exact
 /// lists are in `docs/API.md`.
 ///
+/// `Modern`, and so `LegacyJunos`, offers the post-quantum hybrid key exchanges
+/// first (0.8.0): they keep the session keys safe from someone who records the
+/// traffic now and has a quantum computer later, and a device that has none of
+/// them negotiates as before, since SSH takes the first name in the client's list
+/// that the device also has.
+///
 /// `Custom` is the caller's own lists, chosen from the names `Modern` and
 /// `LegacyJunos` offer and in the caller's order — to leave out an algorithm the
 /// caller does not accept. The transport checks them with
@@ -187,9 +193,13 @@ pub fn is_legacy(algorithm: &str) -> bool {
 /// Every policy asks for strict key exchange, the countermeasure to the Terrapin
 /// attack, which takes effect only where the device supports it.
 pub enum SshPolicy {
-    /// curve25519, ecdh-nistp and SHA-2 Diffie-Hellman; ed25519, ecdsa and rsa-sha2
-    /// host keys; chacha20, aes-gcm and aes-ctr; hmac-sha2, encrypt-then-MAC first.
-    /// Newer releases.
+    /// The post-quantum hybrid key exchanges first (0.8.0), ML-KEM and sntrup761
+    /// each joined with a classical one, then curve25519, ecdh-nistp and SHA-2
+    /// Diffie-Hellman; ed25519, ecdsa and rsa-sha2 host keys; chacha20, aes-gcm and
+    /// aes-ctr; hmac-sha2, encrypt-then-MAC first. Newer releases. A hybrid keeps the
+    /// session keys safe from someone who records the traffic now and has a quantum
+    /// computer later, and a device that has none negotiates as before, since SSH
+    /// takes the first name in the client's list that the device also has.
     Modern,
     /// Modern plus SHA-1 key exchange — group14-sha1 and the 1024-bit group1-sha1 —
     /// ssh-rsa with SHA-1 signatures, ssh-dss, aes-cbc as a last resort, and
@@ -214,8 +224,17 @@ pub enum SshPolicy {
     },
 }
 
-/// The key exchanges `SshPolicy::Modern` offers, in order of preference.
+/// The key exchanges `SshPolicy::Modern` offers, in order of preference. The five
+/// post-quantum hybrids come first (0.8.0): they keep the session keys safe from
+/// someone who records the traffic now and has a quantum computer later, and a
+/// device that has none of them negotiates as before, since SSH takes the first
+/// name in the client's list that the device also has.
 pub(crate) const MODERN_KEX: &[&str] = &[
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "mlkem1024nistp384-sha384",
+    "mlkem768nistp256-sha256",
     "curve25519-sha256",
     "curve25519-sha256@libssh.org",
     "diffie-hellman-group16-sha512",

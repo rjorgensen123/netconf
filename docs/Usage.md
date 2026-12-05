@@ -110,6 +110,9 @@ a **superset** of `Modern`: the modern algorithms are still negotiated first, an
 exchange, `ssh-rsa`, `ssh-dss`, CBC ciphers and `hmac-sha1` are allowed in addition. No policy
 offers 3DES. Every policy asks for strict key exchange against the Terrapin attack; it takes effect
 only where the device supports it.
+`Modern` offers the post-quantum hybrid key exchanges first, ML-KEM (RFC 10042) and sntrup761
+(RFC 9941) each joined with a classical one, and a device that has none of them negotiates as
+before.
 `SshPolicy::Custom` is your own lists of algorithms, chosen from the names `Modern` and
 `LegacyJunos` offer and in your order, so that a device that has only an algorithm you left out
 gets no connection; a list that breaks the rules is refused before connecting, and one that holds

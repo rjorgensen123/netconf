@@ -2843,6 +2843,11 @@ mod preference_tests {
     #[test]
     fn every_policy_asks_for_strict_key_exchange() {
         let modern = [
+            kex::MLKEM768X25519_SHA256,
+            kex::SNTRUP761X25519_SHA512,
+            kex::SNTRUP761X25519_SHA512_OPENSSH,
+            kex::MLKEM1024NISTP384_SHA384,
+            kex::MLKEM768NISTP256_SHA256,
             kex::CURVE25519,
             kex::CURVE25519_PRE_RFC_8731,
             kex::DH_G16_SHA512,

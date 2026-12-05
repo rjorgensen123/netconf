@@ -31,6 +31,11 @@ fn modern_algorithms_are_not_legacy() {
     // Today's recommended algorithms must NEVER be marked legacy, or the log drowns
     // in false flags.
     for algo in [
+        "mlkem768x25519-sha256",
+        "sntrup761x25519-sha512",
+        "sntrup761x25519-sha512@openssh.com",
+        "mlkem1024nistp384-sha384",
+        "mlkem768nistp256-sha256",
         "curve25519-sha256",
         "curve25519-sha256@libssh.org",
         "diffie-hellman-group16-sha512",
@@ -80,6 +85,11 @@ fn legacy_list_is_not_empty_and_has_no_duplicates() {
 /// Every name `LegacyJunos` offers, in its order: key exchange, host key, cipher,
 /// MAC. `Modern`'s are the first of each.
 const LEGACY_JUNOS_KEX: &[&str] = &[
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512",
+    "sntrup761x25519-sha512@openssh.com",
+    "mlkem1024nistp384-sha384",
+    "mlkem768nistp256-sha256",
     "curve25519-sha256",
     "curve25519-sha256@libssh.org",
     "diffie-hellman-group16-sha512",

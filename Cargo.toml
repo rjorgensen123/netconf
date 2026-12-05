@@ -41,14 +41,13 @@ tracing = "0.1"
 # aws-lc-rs, which would put a second cryptographic backend in the tree next to
 # the ring backend the rest of the stack uses. We pick ring explicitly.
 #
-# russh 0.66 puts the optional algorithms behind features. The list turns on
-# exactly the ones the crate had before: the DH, ECDH and ML-KEM key exchanges,
-# the SHA-1 key exchanges and MACs that `LegacyJunos` offers, the AES ciphers,
-# ECDSA, RSA and DSA host keys, and `flate2` for compression. Every name a policy
-# can offer is among them; the ML-KEM key exchange is built as before, and no
-# policy offers it. `cipher-3des` is DELIBERATELY absent (since 0.3.2): 3des-cbc
-# protected nothing.
-russh = { version = "0.66.0", optional = true, default-features = false, features = ["ring", "flate2", "kex-dh", "kex-ecdh", "kex-mlkem", "hash-sha1", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "key-ecdsa", "key-rsa", "key-dsa"] }
+# russh 0.66 puts the optional algorithms behind features. The list turns on the
+# DH and ECDH key exchanges, the post-quantum hybrid key exchanges `Modern`
+# offers first (ML-KEM and sntrup761), the SHA-1 key exchanges and MACs that
+# `LegacyJunos` offers, the AES ciphers, ECDSA, RSA and DSA host keys, and
+# `flate2` for compression. Every name a policy can offer is among them.
+# `cipher-3des` is DELIBERATELY absent (since 0.3.2): 3des-cbc protected nothing.
+russh = { version = "0.66.0", optional = true, default-features = false, features = ["ring", "flate2", "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp", "kex-sntrup", "hash-sha1", "cipher-aes-ctr", "cipher-aes-gcm", "cipher-aes-cbc", "key-ecdsa", "key-rsa", "key-dsa"] }
 tokio = { version = "1", features = ["net", "io-util", "time", "sync", "macros", "rt"], optional = true }
 # Zeroizes the transient copy of the password we have to make before russh takes
 # it (feature-gated, same as the transport itself).

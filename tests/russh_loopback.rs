@@ -86,6 +86,9 @@ enum Device {
     /// Opens the subsystem, writes on stderr a line it ends and then one it does not
     /// end, and never sends a hello.
     WritesAnEndedThenAnUnendedLine,
+    /// A small NETCONF device like `ClosesCleanly`, without the banner, that offers
+    /// this one key exchange and no other.
+    OnlyKeyExchange(russh::kex::Name),
 }
 
 /// What the devices that write and never send a hello write last on stderr: a line
@@ -164,6 +167,7 @@ impl Device {
             Device::ExplainsThenSendsAnUnusableHello => "explains-then-sends-an-unusable-hello",
             Device::WritesAnUnendedLine => "writes-an-unended-line",
             Device::WritesAnEndedThenAnUnendedLine => "writes-an-ended-then-an-unended-line",
+            Device::OnlyKeyExchange(_) => "only-key-exchange",
         }
     }
 }
@@ -246,7 +250,8 @@ impl russh::server::Handler for Handler {
             | Device::HelloThenExplainsAndStalls
             | Device::HelloThenExplainsAndCloses
             | Device::HelloThenExplainsAndSendsEof
-            | Device::ChattyThenExplainsAndCloses => {
+            | Device::ChattyThenExplainsAndCloses
+            | Device::OnlyKeyExchange(_) => {
                 session.channel_success(channel)?;
                 if let Device::Chatty | Device::ChattyThenExplainsAndCloses = self.device {
                     session.extended_data(channel, 1, &b"warning: chatty-hello\n"[..])?;
@@ -280,7 +285,7 @@ impl russh::server::Handler for Handler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if let Device::ClosesCleanly | Device::Chatty = self.device {
+        if let Device::ClosesCleanly | Device::Chatty | Device::OnlyKeyExchange(_) = self.device {
             if let Device::Chatty = self.device {
                 session.extended_data(channel, 1, &b"chatty-goodbye"[..])?;
             }
@@ -336,7 +341,7 @@ impl russh::server::Handler for Handler {
                     }
                 });
             }
-            Device::ClosesCleanly | Device::Chatty
+            Device::ClosesCleanly | Device::Chatty | Device::OnlyKeyExchange(_)
                 if data.windows(13).any(|w| w == b"close-session") =>
             {
                 let ok = "<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" \
@@ -380,7 +385,7 @@ const WINDOW: u32 = 32 * 1024;
 /// host key pinned, and `timeouts` as given.
 async fn start(device: Device, timeouts: Timeouts) -> ConnectOptions {
     capture_events();
-    let (key, preferred) = match device {
+    let (key, mut preferred) = match device {
         // russh's server offers only the host key algorithms in its own list, and its
         // default list has no `ssh-dss`.
         Device::DsaHostKey => (
@@ -397,6 +402,10 @@ async fn start(device: Device, timeouts: Timeouts) -> ConnectOptions {
             russh::Preferred::default(),
         ),
     };
+    // russh's server offers only the key exchanges in its own list, too.
+    if let Device::OnlyKeyExchange(kex) = device {
+        preferred.kex = std::borrow::Cow::Owned(vec![kex]);
+    }
     let pin = key
         .public_key()
         .fingerprint(russh::keys::HashAlg::Sha256)
@@ -860,6 +869,139 @@ async fn legacy_junos_without_ssh_dss_finds_no_common_host_key_with_a_dsa_only_d
         }
         Err(e) => panic!("expected Negotiation, got {e}"),
         Ok(_) => panic!("a policy without ssh-dss negotiated a DSA host key"),
+    }
+}
+
+/// The post-quantum hybrid key exchanges `Modern` offers first, in its order.
+const POST_QUANTUM_KEX: [russh::kex::Name; 5] = [
+    russh::kex::MLKEM768X25519_SHA256,
+    russh::kex::SNTRUP761X25519_SHA512,
+    russh::kex::SNTRUP761X25519_SHA512_OPENSSH,
+    russh::kex::MLKEM1024NISTP384_SHA384,
+    russh::kex::MLKEM768NISTP256_SHA256,
+];
+
+/// Under `Modern`, connect to a device that offers only `kex`, run the hello
+/// exchange and close the session, which sends `<close-session/>`: the device must
+/// answer it and end the subsystem with exit status 0.
+async fn hello_and_close_with_only(kex: russh::kex::Name) {
+    let name = kex.as_ref();
+    let opts = start(Device::OnlyKeyExchange(kex), Timeouts::default()).await;
+    assert!(matches!(opts.ssh_policy, SshPolicy::Modern));
+    let transport = RusshTransport::connect(&opts)
+        .await
+        .unwrap_or_else(|e| panic!("{name}: {e}"));
+    let s = netconf::NetconfSession::establish(transport, false)
+        .await
+        .unwrap_or_else(|e| panic!("{name}: the hello exchange: {e}"));
+    assert_eq!(s.session_id(), Some(9), "{name}");
+    let end = tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .unwrap_or_else(|_| panic!("{name}: close outlived its budget"))
+        .unwrap_or_else(|e| panic!("{name}: a clean close: {e}"));
+    assert!(end.warnings.is_empty(), "{name}");
+    assert_eq!(end.ssh.exit_status, Some(0), "{name}");
+}
+
+/// **`Modern` reaches a device whose only key exchange is one of the post-quantum
+/// hybrids** (0.8.0), each of the five: the hello, `<close-session/>` and a clean
+/// close. The device offers that name alone: under `Modern` without it, the connect
+/// fails as `Negotiation`, carrying only that name.
+#[tokio::test]
+async fn modern_reaches_a_device_with_only_a_post_quantum_key_exchange() {
+    for kex in POST_QUANTUM_KEX {
+        let name = kex.as_ref();
+        hello_and_close_with_only(kex).await;
+
+        let mut opts = start(Device::OnlyKeyExchange(kex), Timeouts::default()).await;
+        opts.ssh_policy = SshPolicy::Modern
+            .without(&[name])
+            .expect("a name Modern offers");
+        match RusshTransport::connect(&opts).await {
+            Err(NetconfError::Transport(TransportError::Negotiation { offered, .. })) => {
+                assert_eq!(offered, [name]);
+            }
+            Err(e) => panic!("{name}: expected Negotiation, got {e}"),
+            Ok(_) => panic!("{name}: a policy without it connected"),
+        }
+    }
+}
+
+/// **`Modern` reaches a device that has no post-quantum key exchange as before**
+/// (0.8.0): one that offers only `curve25519-sha256` gets the hello,
+/// `<close-session/>` and a clean close.
+#[tokio::test]
+async fn modern_reaches_a_device_without_a_post_quantum_key_exchange() {
+    hello_and_close_with_only(russh::kex::CURVE25519).await;
+}
+
+/// **A `Custom` policy that names a post-quantum key exchange validates and
+/// connects** (0.8.0): `mlkem768x25519-sha256` alone, against a device that offers
+/// only that one, and the session opens with its hello.
+#[tokio::test]
+async fn a_custom_policy_of_a_post_quantum_key_exchange_validates_and_connects() {
+    let mut opts = start(
+        Device::OnlyKeyExchange(russh::kex::MLKEM768X25519_SHA256),
+        Timeouts::default(),
+    )
+    .await;
+    opts.ssh_policy = SshPolicy::Custom {
+        kex: vec!["mlkem768x25519-sha256".into()],
+        hostkey: vec!["ssh-ed25519".into()],
+        cipher: vec!["chacha20-poly1305@openssh.com".into()],
+        mac: vec!["hmac-sha2-256-etm@openssh.com".into()],
+    };
+    opts.ssh_policy.validate().expect("a name Modern offers");
+
+    let session = netconf::NetconfSession::<RusshTransport>::connect(&opts)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the device has every name of the policy");
+    assert_eq!(session.session_id(), Some(9));
+}
+
+/// **`Modern` without the five post-quantum key exchanges is `Modern`'s lists as
+/// they were before them** (0.8.0): the classical key exchanges in their order, and
+/// the other lists as `Modern` has them.
+#[test]
+fn modern_without_the_post_quantum_key_exchanges_is_the_classical_list() {
+    let names: Vec<&str> = POST_QUANTUM_KEX.iter().map(|kex| kex.as_ref()).collect();
+    let classical = SshPolicy::Modern
+        .without(&names)
+        .expect("all five are Modern's");
+    let modern = SshPolicy::Modern.without(&[]).expect("nothing left out");
+    match (classical, modern) {
+        (
+            SshPolicy::Custom {
+                kex,
+                hostkey,
+                cipher,
+                mac,
+            },
+            SshPolicy::Custom {
+                hostkey: modern_hostkey,
+                cipher: modern_cipher,
+                mac: modern_mac,
+                ..
+            },
+        ) => {
+            assert_eq!(
+                kex,
+                [
+                    "curve25519-sha256",
+                    "curve25519-sha256@libssh.org",
+                    "diffie-hellman-group16-sha512",
+                    "diffie-hellman-group14-sha256",
+                    "ecdh-sha2-nistp256",
+                    "ecdh-sha2-nistp384",
+                    "ecdh-sha2-nistp521",
+                ]
+            );
+            assert_eq!(hostkey, modern_hostkey);
+            assert_eq!(cipher, modern_cipher);
+            assert_eq!(mac, modern_mac);
+        }
+        _ => panic!("without gives a Custom policy"),
     }
 }
 

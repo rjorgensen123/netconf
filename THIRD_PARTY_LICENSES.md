@@ -85,6 +85,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | getrandom | MIT OR Apache-2.0 | netconf |
 | ghash | Apache-2.0 OR MIT | netconf |
 | group | MIT/Apache-2.0 | netconf |
+| hex | MIT OR Apache-2.0 | netconf with russh-transport |
 | hex-literal | MIT OR Apache-2.0 | netconf with russh-transport |
 | hkdf | MIT OR Apache-2.0 | netconf |
 | hmac | MIT OR Apache-2.0 | netconf |
@@ -119,6 +120,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | pkcs8 | Apache-2.0 OR MIT | netconf |
 | poly1305 | Apache-2.0 OR MIT | netconf |
 | polyval | Apache-2.0 OR MIT | netconf |
+| ppv-lite86 | MIT OR Apache-2.0 | netconf with russh-transport |
 | primefield | Apache-2.0 OR MIT | netconf |
 | primeorder | Apache-2.0 OR MIT | netconf |
 | proc-macro2 | MIT OR Apache-2.0 | netconf |
@@ -126,6 +128,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | quote | MIT OR Apache-2.0 | netconf |
 | r-efi | MIT OR Apache-2.0 OR LGPL-2.1-or-later | netconf |
 | rand | MIT OR Apache-2.0 | netconf with russh-transport |
+| rand_chacha | MIT OR Apache-2.0 | netconf with russh-transport |
 | rand_core | MIT OR Apache-2.0 | netconf |
 | rfc6979 | Apache-2.0 OR MIT | netconf |
 | ring | Apache-2.0 AND ISC | netconf with russh-transport |
@@ -149,6 +152,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | signature | Apache-2.0 OR MIT | netconf |
 | simd-adler32 | MIT | netconf with russh-transport |
 | slab | MIT | netconf with russh-transport |
+| sntrup-kem | MIT OR Apache-2.0 | netconf with russh-transport |
 | socket2 | MIT OR Apache-2.0 | netconf with russh-transport |
 | softaes | MIT | netconf |
 | spki | Apache-2.0 OR MIT | netconf |
@@ -200,5 +204,8 @@ without features), `netconf with russh-transport` (only a build with that featur
 | wnaf | Apache-2.0 OR MIT | netconf |
 | x-wing | Apache-2.0 OR MIT | netconf |
 | x25519-dalek | BSD-3-Clause | netconf |
+| zerocopy | BSD-2-Clause OR Apache-2.0 OR MIT | netconf with russh-transport |
+| zerocopy-derive | BSD-2-Clause OR Apache-2.0 OR MIT | not built |
 | zeroize | Apache-2.0 OR MIT | netconf |
+| zeroize_derive | Apache-2.0 OR MIT | netconf with russh-transport |
 | zlib-rs | Zlib | not built |

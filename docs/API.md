@@ -244,10 +244,17 @@ What each policy offers, in order of preference:
 
 | | `Modern` | `LegacyJunos` appends |
 |---|---|---|
-| key exchange | `curve25519-sha256`, `curve25519-sha256@libssh.org`, `diffie-hellman-group16-sha512`, `diffie-hellman-group14-sha256`, `ecdh-sha2-nistp256`, `-nistp384`, `-nistp521` | `diffie-hellman-group18-sha512`, `diffie-hellman-group-exchange-sha256`, then `diffie-hellman-group14-sha1`, `diffie-hellman-group-exchange-sha1`, `diffie-hellman-group1-sha1` |
+| key exchange | `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `sntrup761x25519-sha512@openssh.com`, `mlkem1024nistp384-sha384`, `mlkem768nistp256-sha256`, then `curve25519-sha256`, `curve25519-sha256@libssh.org`, `diffie-hellman-group16-sha512`, `diffie-hellman-group14-sha256`, `ecdh-sha2-nistp256`, `-nistp384`, `-nistp521` | `diffie-hellman-group18-sha512`, `diffie-hellman-group-exchange-sha256`, then `diffie-hellman-group14-sha1`, `diffie-hellman-group-exchange-sha1`, `diffie-hellman-group1-sha1` |
 | host key | `ssh-ed25519`, `ecdsa-sha2-nistp256`, `-nistp384`, `-nistp521`, `rsa-sha2-512`, `rsa-sha2-256` | `ssh-rsa`, `ssh-dss` |
 | cipher | `chacha20-poly1305@openssh.com`, `aes256-gcm@openssh.com`, `aes256-ctr`, `aes192-ctr`, `aes128-ctr` | `aes256-cbc`, `aes192-cbc`, `aes128-cbc` |
 | MAC | `hmac-sha2-512-etm@openssh.com`, `hmac-sha2-256-etm@openssh.com`, `hmac-sha2-512`, `hmac-sha2-256` | `hmac-sha1-etm@openssh.com`, `hmac-sha1` |
+
+The first five key exchanges of `Modern` are post-quantum hybrids, each a post-quantum key
+exchange joined with a classical one: ML-KEM with X25519 or a NIST curve (RFC 10042), and
+sntrup761 with X25519 (RFC 9941), under its name and its earlier `@openssh.com` one. They keep the
+session keys safe from someone who records the traffic now and has a quantum computer later. A
+device that has none of them negotiates as before, since SSH takes the first name in the client's
+list that the device also has.
 
 Every policy also asks for strict key exchange (`kex-strict-c-v00@openssh.com`), the countermeasure
 to the Terrapin attack (CVE-2023-48795). The name goes last in the key exchange list but is not an
