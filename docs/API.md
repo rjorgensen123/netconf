@@ -193,8 +193,8 @@ transport's. `close()` reports a `Timeout` like any request, in `CloseFailed`.
   commit on a device can take far longer than an ordinary RPC. `commit_check` commits nothing and
   stays on `per_rpc`, as does every other request. `None` (the default) runs commits under
   `per_rpc`. A commit that outlasts its budget is `CommitUnanswered(Timeout { op: "rpc-recv" })`
-  (§4), whichever budget it ran under — from `confirm_commit` inside `WithReplies` when a
-  request of the cleanup after it went through (§5).
+  (§4), whichever budget it ran under — from `confirm_commit` too, since no cleanup goes out
+  after it (§5).
 - The consequence you MUST design for: a session has a deadline. Handle
   `Timeout { op: "session-ttl" }` deliberately (typically: a new connection for the next task). The
   values are parameters and will be calibrated with operational experience.
@@ -350,7 +350,8 @@ and a capability is read where RFC 6241 puts it, a `<capability>` in the `<capab
 hello, and nowhere else. A hello with no capabilities
 is `Protocol`, and so is one that is not UTF-8, that does not parse as XML, or that uses an entity
 other than the five predefined ones and character references anywhere in its text; attribute
-values are not read. Data the device
+values are not read, and elements left open at its end are not refused: a hello with no
+`</hello>` is read as far as it goes, and taken when a capability was read in it. Data the device
 sends after its hello, before the first request, stops a switch to chunked framing as `Protocol`;
  whitespace there is tolerated. The hello with no capabilities, the hello that is not
 UTF-8 and the data after it go with the error in `received`. A transport that returns
@@ -459,12 +460,17 @@ replies, so nothing would tell. An `<rpc-error>` is the device's answer, and cha
   <session-id> to <username>@<host>:<port>: <what happened>` — the session part as far as it is
   known — where what happened is `it got no answer within its time limit`, `the connection failed
   or ended before its answer`, or `what came back could not be read as its answer`.
-- Data the device sends that no request asked for is held to the same rule. With every request
-  answered, nothing is due from it; what is there before the next request goes out would be read
-  as that request's answer. The request is not sent: `Protocol`, `the device sent data that no
+- Data the device sends that no request asked for is held to the same rule, as far as the session
+  has read it. With every request answered, nothing is due from it; data the session has already
+  read from the transport, together with the hello or an earlier reply, would be read as the next
+  request's answer. That request is not sent: `Protocol`, `the device sent data that no
   request asked for — the session is out of step, and sends nothing more`, with the data in
   `received`, and `unanswered()` says `the device sent data that no request asked for on session
-  <session-id> to <username>@<host>:<port>` — the session part as far as it is known. `close()`
+  <session-id> to <username>@<host>:<port>` — the session part as far as it is known. The
+  transport is not read before a request goes out: data the session has not read by then is read
+  after it as that request's answer, and held to the checks `rpc()` makes of a reply — a
+  `message-id` that is not the request's, or a root that is not `<rpc-reply>`, ends the request in
+  `Protocol`, and an `<rpc-reply>` without a `message-id` passes as its answer. `close()`
   does not make this check: it sends `<close-session/>` and reads what is buffered as its answer.
 - Every request after it is refused before anything is sent, as `Protocol`: `the session is out of
   step, and sends nothing more — <unanswered>. Its answer may still come, and a new request would
@@ -579,7 +585,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
  pub async fn commit(&mut self, comment: Option<&str>) -> Result<String, NetconfError>; // the <rpc-reply>; no readable answer → CommitUnanswered; confirming a confirmed commit: checks the device first
  pub async fn commit_confirmed(&mut self, minutes: u32, comment: Option<&str>)
  -> Result<String, NetconfError>; // the <rpc-reply>; no readable answer → CommitUnanswered; records the device's last commit
- pub fn confirmed_commit(&self) -> Option<String>; // the record commit_confirmed keeps, secrets redacted; None when nothing is waiting
+ pub fn confirmed_commit(&self) -> Option<String>; // the record commit_confirmed keeps, secrets redacted; the device is not asked; None when none was kept, or this session's commit that confirms it went through
  pub async fn commit_history(&mut self) -> Result<Vec<CommitRecord>, NetconfError>; // the device's commits as data, the newest first
  pub async fn rollback(&mut self, n: u32) -> Result<String, NetconfError>; // the <rpc-reply>; 0 = last committed; n > 0 needs all_free(Rwd)
  pub async fn discard_changes(&mut self) -> Result<String, NetconfError>; // the <rpc-reply>
@@ -626,11 +632,13 @@ commit before, and the device has it under the user the session is logged in as 
 with `establish` knows no user, and goes by the first alone). Otherwise the error is
 `CommittedThenFailed`: `the confirmed commit is live, and the session cannot tell which commit in
 the device's history is its own: <why>. The last commit before it: <entry>. The last commit now:
-<entry>. …` — nothing is recorded, and the commit that confirms is not checked. A history that
+<entry>. …` — nothing is recorded. A record an earlier `commit_confirmed` on the session left
+stays, and the next `commit` is checked against it; with none, the commit that confirms is not
+checked. A history that
 cannot be read before the commit fails the call with nothing committed. The record is the first `<commit-history>` entry's
 fields, `name=value`, each text with its whitespace collapsed — one space for each run, none at
 either end — joined with ` · `, with the `junos:seconds` on `<date-time>` as the field
-`seconds` after it — `date-time=2026-10-03 10:00:00 UTC · seconds=1759485600`, the commit's time as
+`seconds` after it — `date-time=2026-10-03 10:00:00 UTC · seconds=1791021600`, the commit's time as
 a number, read strictly as one; what is not one goes as it stood. The
 comparison of the recorded entry with the device's takes it in. A value in CDATA, a field that is there and empty
 (`name=`) and text outside every field (`#text=…`) are in it, and an
@@ -641,8 +649,10 @@ or the candidate holds changes, the commit is **withheld** as `ChangedSinceConfi
 device rolls the confirmed commit back by itself when its timeout runs out — a confirming commit
 would otherwise also commit whatever someone else loaded in between. Unchanged, it confirms and
 the record is cleared. The record is the session's: a confirming commit on another session makes
-no check. `confirmed_commit()` reads it, as the policy lets it through, and is `None`
-when no confirmed commit made on the session is waiting. If the record cannot be read after
+no check. `confirmed_commit()` reads it, as the policy lets it through, and asks the device
+nothing: it is `None` when the session kept no record, or once its own `commit` that confirms it
+has gone through, and still `Some` after the device has rolled the confirmed commit back by
+itself, or it was confirmed in another way. If the record cannot be read after
 `commit_confirmed`, that is `CommittedThenFailed`, carrying the answer to the commit:
 the confirmed commit is live. Both readings are made raw, for the crate's own comparison, and
 leave the crate only through the policy's filter.
@@ -750,7 +760,9 @@ processing instruction, comment or CDATA; an element left open, or an end tag th
 an element or attribute name that is not an ASCII XML name (`[A-Za-z_][A-Za-z0-9_.-]*`, with an
 optional prefix); an attribute unquoted, given twice, or holding `<`; an entity other than the five
 predefined ones and character references; a control character, written directly or as a character
-reference such as `&#12;`; and `]]>]]>`. Whitespace between elements is not kept: text that is
+reference such as `&#12;` — but a tab, a carriage return or a line feed written directly in an
+attribute value, which the XML reader turns into a space, and which goes out as one; and
+`]]>]]>`. Whitespace between elements is not kept: text that is
 all whitespace to `str::trim` is dropped, not refused, the control characters U+000B, U+000C and
 U+0085 among it.
 
@@ -838,9 +850,11 @@ cleanup fails too, the error is `CleanupFailed`, carrying the failure and each c
 failed. A request that got no answer is the exception, as in phase 2: no cleanup goes out.
 
 **An answer that came does not get lost with a failure.** The operations here send several
-requests, and when one fails after others went through, the device's answers to those — before
-the failure, and from the cleanup after it — go with the error in `WithReplies { replies, error }`
-(§8), by RPC name, in the order sent; `error` is the failure, or the `CleanupFailed`
+requests, and when one fails after others went through, the device's answers to the lock, the
+load, the discard and the unlock among those — before the failure, and from the cleanup after it
+— go with the error in `WithReplies { replies, error }` (§8), by RPC name, in the order sent; the
+answers to the reads, such as the compare and the candidate read of a `rename` or `copy` load, are
+not carried; `error` is the failure, or the `CleanupFailed`
 that carries it. With no request through, the error comes as it is. So a drift caught in phase 2
 is `WithReplies { replies: [discard-changes, unlock], error: Drift { .. } }`.
 
@@ -878,8 +892,9 @@ commit and the unlock, `[("commit-configuration", reply), ("unlock", reply)]`. A
 the device answered without an error, followed by an unlock that failed, is `CommittedThenFailed`
 — the change is live, nothing is discarded, and the unlock's error is inside, with the device's
 answer to the commit in `reply`. A commit that got no readable answer is
-`CommitUnanswered`, carrying what happened instead. A cleanup that fails after any failure makes
-the error `CleanupFailed`, carrying both. Either comes inside `WithReplies` when a request of the
+`CommitUnanswered`, carrying what happened instead, and comes as it is: no cleanup goes out after
+it. A cleanup that fails after any failure makes
+the error `CleanupFailed`, carrying both. It comes inside `WithReplies` when a request of the
 cleanup went through. `abort_change` attempts both discard and unlock and
 reports every failure; it returns their answers, `[("discard-changes", reply), ("unlock", reply)]`,
 and when one of them fails the other's answer goes with its error in `WithReplies`. When both
@@ -947,7 +962,7 @@ impl ConfigPolicy {
  // Reads + commands:
  pub fn allow_read(self, root: &str) -> Self; // grant: read a sensitive tree
  pub fn allow_command(self, prefix: &str) -> Self; // grant: op command beyond show; blank grants nothing
- pub fn allow_secrets(self) -> Self; // grant: the device's secrets come through unredacted
+ pub fn allow_secrets(self) -> Self; // grant: the device's secrets come through unredacted, but for what it wrote on stderr (§8)
  pub fn secrets_allowed(&self) -> bool; // always true under all_free
  pub fn read_allows(&self) -> &[String];
  pub fn command_allows(&self) -> &[String];
@@ -1180,8 +1195,10 @@ floor**. For reading, every `all_free` level opens every tree, `Ro` included; fo
 `show`, only `all_free(Rwd)` does: what the command does is then not checked, how it is written
 still is (§4) — `all_free` is the access, not the format. `all_free(Ro)` runs no command beyond
 `show` whatever is granted, as `read_only`; under `all_free(Rw)` one needs its `allow_command` grant. Nothing is
-redacted under it. **It turns the filter off:** netconf then runs without the feature
-it exists for, and the floor, the read gate and the redaction hold for every policy but this one.
+redacted under it but what the device wrote on stderr (§8). **It turns the filter off:** netconf
+then runs without the feature it exists for. Every other policy holds the read gate and its floor
+— for `new`, the caller's own list, which may be empty — and the redaction where `allow_secrets`
+does not lift it (§7).
 It exists for consumers that need "read/write/delete everything", and must be chosen deliberately.
 Fail-closed parsing still applies.
 
@@ -1208,7 +1225,8 @@ business — consumers compose theirs as `grant`/`allow` chains. *(The rules tol
 `ConfigPolicy` is the *write* side. This is the *read* side: what we fetch **from** the device
 can carry the **device's** secrets. The session applies it to every reply, and to what
 the device sent that it hands on otherwise — in an error, the hello, what the device said over
-SSH — unless the policy has `allow_secrets` or is `all_free` — `all_deny` redacts even with `allow_secrets`, since
+SSH — unless the policy has `allow_secrets` or is `all_free` (what the device wrote on stderr is
+redacted whatever the policy, §8) — `all_deny` redacts even with `allow_secrets`, since
 nothing it permits can carry a secret; the functions here are the same filter, for text the
 consumer holds itself.
 
@@ -1459,9 +1477,10 @@ It is free text from the device, and it is treated as sensitive:
   together with what the device wrote before it, so a private key written a line at a time is one;
 - **made printable**, after the redaction;
 - **never logged**: the `netconf_subsystem_stderr` event says that the device wrote, and how much;
-- **capped**: 4096 bytes are kept in a session. What comes after is dropped unread, and the text
-  handed over then ends in `[cut: the device wrote more than 4096 bytes on stderr in this session,
-  and the rest was not kept]`;
+- **capped**: 4096 bytes are kept in a session. What comes after is dropped unread, and the first
+  text handed over after the cut ends in `[cut: the device wrote more than 4096 bytes on stderr in
+  this session, and the rest was not kept]`, once; a line the device had not ended can come after
+  it, at the end of the session;
 - **wiped** from memory when the transport is dropped.
 
 **The redaction takes what it knows the shape of** (§7). A secret the device writes there in a form
@@ -1498,8 +1517,9 @@ request 4 (<lock>)`. Error texts are English.
 the policy);
 the entries of `DeviceChanged` and `DeviceError::other` are filtered as the device wrote them and
 then made printable. The error's `Display` takes it along, made printable, so the text stands on its own:
-`; the device sent: …`, `; the incomplete message so far: …`, `; the fresh diff: …`, `; the diff
-against rollback N: …`, and `(empty)` for an empty one. `DeviceChanged::rollback` and `diff` are
+`; the device sent: …`, `; the fresh diff: …` and `; the diff against rollback N: …`, with
+`(empty)` for an empty one, and `; the incomplete message so far: …` when it is not empty.
+`DeviceChanged::rollback` and `diff` are
 `None` together when the confirmed commit is no longer in the device's commit history; `diff` is
 `None` with `rollback` set when fetching it failed, and `diff_error` then holds the error.
 `ConfirmedCheck` is `Copy + Eq`; `DeviceChanged` is not `Clone`, since it can hold an error;
@@ -1783,7 +1803,8 @@ human.
 ### `netconf::rpc` — message building and parsing
 
 ```rust
-pub const BASE_1_0: &str; pub const BASE_1_1: &str;
+pub const BASE_1_0: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
+pub const BASE_1_1: &str = "urn:ietf:params:xml:ns:netconf:base:1.1";
 pub fn client_hello(offer_1_1: bool) -> String;
 pub fn wrap_rpc(message_id: u64, inner: &str) -> String;
 pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError>; // the document must be a <hello>, and the capabilities those of its <capabilities>; a Protocol error carries the document in received, redacted, and what it quotes of it redacted

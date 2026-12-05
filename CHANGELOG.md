@@ -35,6 +35,7 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-05 — **Breaking for some callers.** russh no longer turns on Tokio's multi-thread runtime: a
   program that uses `#[tokio::main]` and got `rt-multi-thread` through this crate asks for it in its
   own `tokio` dependency.
+- 2026-12-05 — `docs/API.md` is checked against the code and corrected where the two differed.
 
 ## [0.8.0-rc2]
 
