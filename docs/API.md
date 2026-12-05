@@ -103,6 +103,7 @@ pub trait NetconfTransport: Send + Sized {
  fn take_stderr(&mut self) -> Option<String> { None } // what the device wrote on stderr, not handed over yet; redacted and printable
  #[doc(hidden)] fn reply_budget(&mut self, _budget: ReplyBudget) {} // sealed, see below
  #[doc(hidden)] fn take_stderr_at_end(&mut self, _ending: Ending) -> Option<String> { self.take_stderr() } // sealed, see below
+ #[doc(hidden)] fn take_arrived(&mut self, _before: BeforeRequest) -> Vec<u8> { Vec::new() } // sealed, see below
 }
 ```
 
@@ -123,8 +124,20 @@ never told which RPC is a commit, so whatever it does with `Timeouts` applies to
 
 **`take_stderr_at_end` is sealed** the same way, by `Ending` (0.8.0). When the hello exchange times
 out, the session takes through it all that is left of the device's stderr and adds it to the
-`stderr` of that `Timeout`. The default hands over what `take_stderr` does; `RusshTransport` hands
-over the line the device has not ended as well.
+`stderr` of that `Timeout`. When the exchange fails with an error that has no place of its own for
+the text — a hello that cannot be used — the session takes it the same way, and returns the error
+inside `WithStderr` when there is any (§8). The default hands over what `take_stderr` does;
+`RusshTransport` hands over the line the device has not ended as well.
+
+**`take_arrived` is sealed** the same way, by `BeforeRequest` (0.8.0). Just before a request goes
+out, with every request answered, the session takes through it, without waiting, the data the
+device has sent that has arrived and not been read, and does not send the request when there is
+any (§2, «A request without an answer»). The default returns nothing. `RusshTransport` takes the
+messages its channel hands over at once and returns the data among them; every other one — stderr,
+the EOF, an exit status or signal, the close, a data message with nothing in it — it keeps, in
+order, for its next read or its close, which handle them as they handle a message from the
+channel. It keeps at most 256: then it takes nothing more from the channel, and the rest waits
+there for the next read or the close.
 
 ```rust
 pub struct ConnectOptions {
@@ -367,7 +380,13 @@ values are not read. A hello that ends with an element left open is `Protocol`, 
 `hello: incomplete XML (unclosed elements at EOF)`, with the hello in `received`. Data the device
 sends after its hello, before the first request, stops a switch to chunked framing as `Protocol`;
  whitespace there is tolerated. The hello with no capabilities, the hello that is not
-UTF-8 and the data after it go with the error in `received`. A transport that returns
+UTF-8 and the data after it go with the error in `received`. A hello exchange that fails ends the
+session before it began, so all that is left of what the device wrote on stderr goes with the
+error (0.8.0): a `Timeout` carries it in `stderr`, and an error that has no place of its own for
+it, such as the `Protocol` error of a hello that cannot be used, comes inside
+`WithStderr { stderr, error }` when the device wrote something, and as it is when it wrote nothing;
+an error that carries what the device said over SSH, such as `Closed`, comes as it is (§8).
+A transport that returns
 empty bytes before a whole message is in — the peer closed — is `Transport(Closed { detail:
 "peer closed before a complete message", partial, .. })`,
 for the hello and for every reply, and a `Timeout` while a message is coming in carries it the same
@@ -476,17 +495,22 @@ replies, so nothing would tell. An `<rpc-error>` is the device's answer, and cha
   known — where what happened is `it got no answer within its time limit`, `the connection failed
   or ended before its answer`, or `what came back could not be read as its answer`.
 - Data the device sends that no request asked for is held to the same rule, as far as the session
-  has read it. With every request answered, nothing is due from it; data the session has already
-  read from the transport, together with the hello or an earlier reply, would be read as the next
-  request's answer. That request is not sent: `Protocol`, `the device sent data that no
+  sees it when the next request is about to go out. With every request answered, nothing is due
+  from it; data the session has already read from the transport, together with the hello or an
+  earlier reply, and data that has arrived and not been read, would be read as the next request's
+  answer. Just before a request goes out, the session takes from the transport, without waiting,
+  what has arrived (0.8.0): `RusshTransport` hands over the data among the messages its channel
+  hands over at once, and every other transport, `MockTransport` among them, hands over nothing
+  (§1). With data there, the request is not sent: `Protocol`, `the device sent data that no
   request asked for — the session is out of step, and sends nothing more`, with the data in
   `received`, and `unanswered()` says `the device sent data that no request asked for on session
-  <session-id> to <username>@<host>:<port>` — the session part as far as it is known. The
-  transport is not read before a request goes out: data the session has not read by then is read
-  after it as that request's answer, and held to the checks `rpc()` makes of a reply — a
-  `message-id` that is not the request's, or a root that is not `<rpc-reply>`, ends the request in
-  `Protocol`, and an `<rpc-reply>` without a `message-id` passes as its answer. `close()`
-  does not make this check: it sends `<close-session/>` and reads what is buffered as its answer.
+  <session-id> to <username>@<host>:<port>` — the session part as far as it is known. Data that
+  arrives after that look, while the request is on its way, is read as that request's answer, and
+  held to the checks `rpc()` makes of a reply — a `message-id` that is not the request's, or a
+  root that is not `<rpc-reply>`, ends the request in `Protocol`, and an `<rpc-reply>` without a
+  `message-id` passes as its answer. `close()` does not make this check: it sends
+  `<close-session/>` and takes the device's next message for its answer, whether the session has
+  read it already or not.
 - Every request after it is refused before anything is sent, as `Protocol`: `the session is out of
   step, and sends nothing more — <unanswered>. Its answer may still come, and a new request would
   read it as its own. Close the session, check that the device answers, and read its state on a
@@ -1388,8 +1412,9 @@ for it were refused before anything was sent), `Protocol` and `Device` — and b
 outcomes that are variants of their own: a time limit that ran out (`Timeout`), a request the
 session refused (`Policy`), the outcomes around a commit (`Drift`, `ChangedSinceConfirmed`,
 `CommittedThenFailed`, `CommitUnanswered`), an operation that failed after some of its requests
-went through or whose cleanup failed too (`WithReplies`, `CleanupFailed`), and a failed close
-(`CloseFailed`).
+went through or whose cleanup failed too (`WithReplies`, `CleanupFailed`), a failed close
+(`CloseFailed`), and an error of the hello exchange with what the device wrote on stderr around it
+(`WithStderr`).
 
 ```rust
 pub enum NetconfError { // #[non_exhaustive]
@@ -1405,6 +1430,7 @@ pub enum NetconfError { // #[non_exhaustive]
  CleanupFailed { error: Box<NetconfError>, cleanup: Vec<(&'static str, NetconfError)> }, // steps "discard-changes", "unlock"; "close", "disconnect"
  WithReplies { replies: Vec<(&'static str, String)>, error: Box<NetconfError> }, // the answers to the lock, the load, the discard and the unlock that went through around a failure
  CloseFailed { error: Box<NetconfError>, end: Box<SessionEnd> }, // close() failed; end = what the session held
+ WithStderr { stderr: String, error: Box<NetconfError> }, // the hello exchange failed with an error that has no place for stderr, and the device wrote there (0.8.0); stderr = what it wrote
 }
 
 pub enum TransportError { // #[non_exhaustive]
@@ -1484,19 +1510,20 @@ it concerns, each piece once:
 | the device refused the subsystem | `SubsystemUnavailable::stderr` |
 | the device closed the channel or the connection, or a send found it gone | `Closed`, in `ssh.stderr` |
 | a request ran out of time | `Timeout::stderr` |
+| the hello exchange of `connect` or `establish` failed with an error that has no place for it — a hello that cannot be used (0.8.0) | `WithStderr::stderr`, around the error |
 | the request went well | `NetconfSession::take_stderr()` |
 | the session closes, also when the device ends it without answering `<close-session/>` (0.8.0) | `SessionEnd::ssh.stderr`, in `CloseFailed` too, or `ssh.stderr` of the `Closed` a failed close gives |
 | `check_device` ran to its end | `DeviceCheck::stderr()`; when it stopped, the error of `stopped()` as above, and `DeviceCheck::stderr()` what that error has no place for: a hello it cannot use (0.8.0) |
 
-What is not taken with `take_stderr` goes with the next error that carries it — a `Timeout`, or a
-transport error that finds the channel or the connection gone — or with the close; a `Device`,
-`Protocol` or `Policy` error carries none. A line is handed
+What is not taken with `take_stderr` goes with the next error that carries it — a `Timeout`, a
+transport error that finds the channel or the connection gone, or the `WithStderr` around an error
+of the hello exchange that has no place for it (0.8.0) — or with the close; a `Device`, `Protocol`
+or `Policy` error carries none. A line is handed
 over when the device has ended it; one it has not ended waits for the end of the session — a
-refusal, a closed connection, a hello that does not come (0.8.0), the close — where nothing more
-can come. The text reaches no one in three cases: a hello that cannot be used at `connect` or
-`establish`, whose `Protocol` error has no place for it (`check_device` has it in `stderr()`); a
-session dropped without `close()`; and a `check_device` whose own clock runs out while the
-transport is being closed, after the device ended the session without answering `<close-session/>`.
+refusal, a closed connection, a hello that does not come or cannot be used (0.8.0), the close —
+where nothing more can come. The text reaches no one in two cases: a session dropped without
+`close()`; and a `check_device` whose own clock runs out while the transport is being closed, after
+the device ended the session without answering `<close-session/>`.
 
 It is free text from the device, and it is treated as sensitive:
 
@@ -1540,8 +1567,8 @@ request 4 (<lock>)`. Error texts are English.
 `Timeout::partial`, `Closed::partial`, `Drift::fresh`, `CommittedThenFailed::reply`,
 `WithReplies::replies`, `DeviceError::rest`, the diff of `DeviceChanged` and the texts of
 `SshMessages` hold what the device sent, as it sent it — through a session, filtered as §2 says
-(`Timeout::stderr` and `SshMessages::stderr` are redacted and printable where they stand, whatever
-the policy);
+(`Timeout::stderr`, `WithStderr::stderr` and `SshMessages::stderr` are redacted and printable where
+they stand, whatever the policy);
 the entries of `DeviceChanged` and `DeviceError::other` are filtered as the device wrote them and
 then made printable. The error's `Display` takes it along, made printable, so the text stands on its own:
 `; the device sent: …`, `; the fresh diff: …` and `; the diff against rollback N: …`, with
@@ -1598,7 +1625,7 @@ a control character, or U+2028/U+2029, is written out as an escape (`\n`, `\r`, 
 
 | Type | Text |
 |---|---|
-| `NetconfError` | `transport: …` · `protocol: <detail>`, then `; the device sent: <received>` when it is `Some` · `device: <DeviceError>` · `timeout: <op> after <limit>`, with `<limit>` written as `Duration` writes itself (`180s`, `1.5s`, `500ms`), then `, <during>`, made printable, when it is not empty, then `; the incomplete message so far: <partial>` when it is not empty, then `; the device wrote on stderr: <stderr>` when it is not empty · `policy: …` · `drift: a fresh show\|compare deviates from the approved one; the fresh diff: <fresh>` · `changed since the confirmed commit: <DeviceChanged>` · `committed: the commit succeeded, then this failed: <error>`, then `; the device's answer to the commit: <reply>` · `commit unanswered: a commit was sent and no readable answer came back: <error>` · `<error>; the cleanup after it failed too: <step>: <error>; …` (`CleanupFailed`, 0.5.7) · `<error>`, then `; the device's answer to <step>: <reply>` for each in `replies` (`WithReplies`, 0.5.13) · `close: <error>`, then `; the session held this <severity>: <DeviceError>` for each warning, `<severity>` being `warning` when the entry has none, then what the device said over SSH as for `Closed` (`CloseFailed`, 0.5.13) |
+| `NetconfError` | `transport: …` · `protocol: <detail>`, then `; the device sent: <received>` when it is `Some` · `device: <DeviceError>` · `timeout: <op> after <limit>`, with `<limit>` written as `Duration` writes itself (`180s`, `1.5s`, `500ms`), then `, <during>`, made printable, when it is not empty, then `; the incomplete message so far: <partial>` when it is not empty, then `; the device wrote on stderr: <stderr>` when it is not empty · `policy: …` · `drift: a fresh show\|compare deviates from the approved one; the fresh diff: <fresh>` · `changed since the confirmed commit: <DeviceChanged>` · `committed: the commit succeeded, then this failed: <error>`, then `; the device's answer to the commit: <reply>` · `commit unanswered: a commit was sent and no readable answer came back: <error>` · `<error>; the cleanup after it failed too: <step>: <error>; …` (`CleanupFailed`, 0.5.7) · `<error>`, then `; the device's answer to <step>: <reply>` for each in `replies` (`WithReplies`, 0.5.13) · `close: <error>`, then `; the session held this <severity>: <DeviceError>` for each warning, `<severity>` being `warning` when the entry has none, then what the device said over SSH as for `Closed` (`CloseFailed`, 0.5.13) · `<error>`, then `; the device wrote on stderr: <stderr>` when it is not empty (`WithStderr`, 0.8.0) |
 | `DeviceChanged` | `the device's last commit is no longer the confirmed one — it was «<confirmed>», it is «<now>»; the confirming commit is withheld, and the device rolls the confirmed commit back by itself when its timeout runs out`, or `the candidate holds <n> line(s) of changes that are not the confirmed commit's; …`; then `; the diff against rollback <N>: <diff>`, `; the diff against rollback <N> could not be fetched: <error>`, or `; the confirmed commit is no longer in the device's commit history, so there is no rollback to compare with` |
 | `DeviceError` | `<tag>: <message> [path: <path>]` (`unknown` / `(no message)` when absent); for a translated tag `<tag> — <meaning> (RFC 6241, Appendix A): <message> …`; then ` [info: <info>]`, ` [app-tag: <app_tag>]` and ` [type: <error_type>]` for each that is present, and ` [<name>: <text>]` for each entry in `other`; then `; also <severity>: <DeviceError>` for each entry in `also`, `<severity>` being `error` when the entry has none; then `; the reply besides its errors: <rest>` when `rest` is present |
 | `TransportError` | `io: …` · `invalid options: …` · `negotiation (<detail>); peer offered: <a, b>` · `host key: <detail>; device presented: <fingerprint>`, or without the second part when `observed` is `None` · ``the device did not offer the NETCONF subsystem — NETCONF over SSH is not enabled on the device (Junos: `set system services netconf ssh`)``, then `; the device said: <stderr>` when `stderr` is not empty · `SSH password authentication rejected by the device — <methods>`, or `the device ACCEPTED the password but requires further authentication — <methods>` under `partial_success`, where `<methods>` is `the device says it accepts: <a, b>` or `the device named no other method` · `closed: <detail>`, then the incomplete message as for `Timeout`. `SubsystemUnavailable` and `Closed` then add what the device said over SSH, each part present: `; the device wrote on stderr: <stderr>`, `; the subsystem's exit status: <n>`, `; the subsystem's exit signal: <name>[, core dumped][, the device said: <message>]`, `; the device disconnected, reason code <n>[, and said: <description>]`, `; the device's login banner: <banner>` |

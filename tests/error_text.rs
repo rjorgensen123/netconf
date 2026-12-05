@@ -298,6 +298,24 @@ fn the_devices_content_is_in_the_text() {
     );
 }
 
+/// **A `WithStderr` says the error, then what the device wrote on stderr** (0.8.0),
+/// in the words a `Timeout` uses for it.
+#[test]
+fn with_stderr_says_the_error_then_what_the_device_wrote() {
+    let s = text(NetconfError::WithStderr {
+        stderr: "netconf: database locked".into(),
+        error: Box::new(NetconfError::Protocol {
+            detail: "hello without capabilities".into(),
+            received: Some("<hello/>".into()),
+        }),
+    });
+    assert_eq!(
+        s,
+        "protocol: hello without capabilities; the device sent: <hello/>; the device wrote on \
+         stderr: netconf: database locked"
+    );
+}
+
 /// The confirming commit that was withheld says why, and shows the diff — or says
 /// there was none to fetch.
 #[test]

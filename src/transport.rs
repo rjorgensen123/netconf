@@ -70,8 +70,11 @@ pub trait NetconfTransport: Send + Sized {
 
     /// **Crate-internal, and sealed.** All that the device has written on stderr
     /// and this transport has not handed over yet, for a session that ends before
-    /// it began: the session asks for it when the hello exchange times out, and
-    /// puts it in that `Timeout` (0.8.0). It does no I/O.
+    /// it began: the session asks for it when the hello exchange times out, to put
+    /// it in that `Timeout`, and when the exchange fails with an error that has no
+    /// place of its own for it, such as a hello that cannot be used, to put it around that
+    /// error in [`WithStderr`](NetconfError::WithStderr) when there is any (0.8.0).
+    /// It does no I/O.
     ///
     /// Sealed as [`reply_budget`](Self::reply_budget) is, by its argument's type,
     /// so it is not part of the surface. The default hands over what
@@ -81,14 +84,31 @@ pub trait NetconfTransport: Send + Sized {
     fn take_stderr_at_end(&mut self, _ending: sealed::Ending) -> Option<String> {
         self.take_stderr()
     }
+
+    /// **Crate-internal, and sealed.** The data the device has sent that has
+    /// arrived and has not been read yet, taken without waiting (0.8.0). The
+    /// session asks for it just before a request goes out, when every request has
+    /// been answered, and does not send the request when data is there. Data that
+    /// arrives after this look, while the request is on its way, is read as that
+    /// request's answer.
+    ///
+    /// Sealed as [`reply_budget`](Self::reply_budget) is, by its argument's type,
+    /// so it is not part of the surface. The default returns nothing, so the
+    /// session sees only what it has read. `RusshTransport` overrides it to take
+    /// the messages its channel hands over at once.
+    #[doc(hidden)]
+    fn take_arrived(&mut self, _before: sealed::BeforeRequest) -> Vec<u8> {
+        Vec::new()
+    }
 }
 
 /// The session's hooks into the transport, kept off the public surface.
 ///
-/// [`ReplyBudget`](sealed::ReplyBudget) and [`Ending`](sealed::Ending) are `pub`
-/// so that the public trait may take them, but they sit in a private module, so no
-/// code outside the crate can name them. That is what seals
-/// [`NetconfTransport::reply_budget`] and [`NetconfTransport::take_stderr_at_end`]
+/// [`ReplyBudget`](sealed::ReplyBudget), [`Ending`](sealed::Ending) and
+/// [`BeforeRequest`](sealed::BeforeRequest) are `pub` so that the public trait may
+/// take them, but they sit in a private module, so no code outside the crate can
+/// name them. That is what seals [`NetconfTransport::reply_budget`],
+/// [`NetconfTransport::take_stderr_at_end`] and [`NetconfTransport::take_arrived`]
 /// (0.8.0).
 mod sealed {
     /// Which of the session's time budgets a request and its reply run under. The
@@ -108,9 +128,14 @@ mod sealed {
     /// `NetconfTransport::take_stderr_at_end`.
     #[derive(Debug, Clone, Copy)]
     pub struct Ending;
+
+    /// The session saying that a request is about to go out (0.8.0): what seals
+    /// `NetconfTransport::take_arrived`.
+    #[derive(Debug, Clone, Copy)]
+    pub struct BeforeRequest;
 }
 
-pub(crate) use sealed::{Ending, ReplyBudget};
+pub(crate) use sealed::{BeforeRequest, Ending, ReplyBudget};
 
 /// Authentication. **Password only**, per user, against RADIUS or TACACS+. SSH keys
 /// are deliberately *not* used. The password is accepted solely as a

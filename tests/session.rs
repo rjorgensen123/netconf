@@ -469,6 +469,61 @@ async fn a_hello_that_cannot_be_used_goes_with_the_error() {
     }
 }
 
+/// A transport that hands out its pieces, and whose `take_stderr` hands over
+/// `stderr` once.
+struct HandsOverStderr {
+    inbound: std::collections::VecDeque<Vec<u8>>,
+    stderr: Option<String>,
+}
+
+#[async_trait::async_trait]
+impl netconf::NetconfTransport for HandsOverStderr {
+    async fn connect(_: &netconf::ConnectOptions) -> Result<Self, netconf::NetconfError> {
+        unreachable!("built directly and handed to establish")
+    }
+    async fn send(&mut self, _: &[u8]) -> Result<(), netconf::NetconfError> {
+        Ok(())
+    }
+    async fn recv(&mut self) -> Result<bytes::Bytes, netconf::NetconfError> {
+        Ok(self.inbound.pop_front().unwrap_or_default().into())
+    }
+    async fn close(self) -> Result<netconf::error::SshMessages, netconf::NetconfError> {
+        Ok(Default::default())
+    }
+    fn take_stderr(&mut self) -> Option<String> {
+        self.stderr.take()
+    }
+}
+
+/// **A hello that cannot be used comes with what the transport hands over from
+/// stderr, around the error, for any transport** (0.8.0); the error inside is
+/// redacted as it would have been.
+#[tokio::test]
+async fn an_unusable_hello_comes_with_what_any_transport_hands_over_from_stderr() {
+    let no_caps =
+        "<hello><!-- authentication-key \"$9$leak\" --><session-id>4</session-id></hello>";
+    let t = HandsOverStderr {
+        inbound: vec![encode(Framing::Eom, no_caps.as_bytes())].into(),
+        stderr: Some("netconf: no capabilities to offer".into()),
+    };
+    match NetconfSession::establish(t, true).await {
+        Err(netconf::NetconfError::WithStderr { stderr, error }) => {
+            assert_eq!(stderr, "netconf: no capabilities to offer");
+            match *error {
+                netconf::NetconfError::Protocol { detail, received } => {
+                    assert_eq!(detail, "hello without capabilities");
+                    let received = received.expect("the hello");
+                    assert!(!received.contains("$9$leak"), "a secret leaked: {received}");
+                    assert!(received.contains(netconf::REDACTED), "{received}");
+                }
+                other => panic!("expected a Protocol error inside, got {other:?}"),
+            }
+        }
+        Err(other) => panic!("expected WithStderr, got {other:?}"),
+        Ok(_) => panic!("expected an error, got a session"),
+    }
+}
+
 /// **A reply the session cannot read goes with the error** (0.5.13) — here one
 /// that is not UTF-8 — and through the session's filter: redacted unless the policy
 /// lets secrets through, as the reply itself would have been.

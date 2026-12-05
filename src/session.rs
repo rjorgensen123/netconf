@@ -8,7 +8,7 @@ use bytes::Bytes;
 use crate::error::{DeviceError, NetconfError, SshMessages, TransportError};
 use crate::framing::{Decoder, Framing, encode};
 use crate::rpc;
-use crate::transport::{ConnectOptions, Ending, NetconfTransport, ReplyBudget};
+use crate::transport::{BeforeRequest, ConnectOptions, Ending, NetconfTransport, ReplyBudget};
 use crate::wire::{bytes_as_text, printable};
 
 /// A NETCONF session: one per connection, no pooling.
@@ -180,8 +180,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// transport that is not SSH.
     ///
     /// A request that fails brings the text in its error — `Timeout` and
-    /// `Closed` — and [`close`](Self::close) hands over what is left, also when
-    /// the device ends the session without answering `<close-session/>` (0.8.0).
+    /// `Closed` — a hello that cannot be used brings it around its error, in
+    /// [`WithStderr`](NetconfError::WithStderr) (0.8.0), and
+    /// [`close`](Self::close) hands over what is left, also when the device ends
+    /// the session without answering `<close-session/>` (0.8.0).
     /// This is for the request that went well while the device wrote something
     /// all the same: call it after a request to get what came during it. Each
     /// piece is handed over once; what is not taken here goes with the next error,
@@ -212,6 +214,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
 
     /// Connect and run the hello exchange. Announces base:1.1 (chunked) as
     /// supported, and falls back to end-of-message if the peer does not.
+    ///
+    /// The hello exchange is [`establish`](Self::establish)'s, and so are its
+    /// errors, what the device wrote on stderr included (0.8.0).
     pub async fn connect(opts: &ConnectOptions) -> Result<Self, NetconfError> {
         // No policy is bound yet, so what the device sent is redacted (0.5.13).
         let transport = T::connect(opts).await.map_err(redact_content)?;
@@ -226,6 +231,14 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// This is the entry point tests use, feeding a
     /// [`MockTransport`](crate::mock) directly. `offer_1_1` controls whether the
     /// client announces chunked framing.
+    ///
+    /// A hello exchange that fails ends the session before it began, so all that is
+    /// left of what the device wrote on stderr goes with the error (0.8.0): in the
+    /// `stderr` of a `Timeout`, and around an error that has no place of its own for
+    /// it, such as a hello that cannot be used, in
+    /// [`WithStderr`](NetconfError::WithStderr), when the device wrote something.
+    /// An error that carries what the device said over SSH, such as `Closed`, comes
+    /// as it is.
     pub async fn establish(transport: T, offer_1_1: bool) -> Result<Self, NetconfError> {
         // No policy is bound yet, so what the device sent goes out of an error here
         // redacted, whatever the policy will be (0.5.13).
@@ -258,10 +271,22 @@ impl<T: NetconfTransport> NetconfSession<T> {
             Err(e) => return Err(with_stderr_at_end(e, &mut transport)),
         };
         // What came instead of text goes with the error, every byte of it (0.5.13).
-        let peer_xml = String::from_utf8(peer).map_err(|e| {
-            NetconfError::protocol_with("hello is not valid UTF-8", bytes_as_text(e.as_bytes()))
-        })?;
-        let capabilities = rpc::parse_hello_capabilities(&peer_xml)?;
+        // A hello that cannot be used ends the session as well, so what is left of
+        // the device's stderr goes with the error (0.8.0).
+        let peer_xml = match String::from_utf8(peer) {
+            Ok(peer_xml) => peer_xml,
+            Err(e) => {
+                let e = NetconfError::protocol_with(
+                    "hello is not valid UTF-8",
+                    bytes_as_text(e.as_bytes()),
+                );
+                return Err(with_stderr_at_end(e, &mut transport));
+            }
+        };
+        let capabilities = match rpc::parse_hello_capabilities(&peer_xml) {
+            Ok(capabilities) => capabilities,
+            Err(e) => return Err(with_stderr_at_end(e, &mut transport)),
+        };
         let session_id = rpc::hello_session_id(&peer_xml);
 
         // Chunked only if BOTH sides announced 1.1.
@@ -278,11 +303,12 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // the exception: a device may send it, and the chunked reader skips it.
         if mode != Framing::Eom && decoder.holds_data() {
             // The data goes with the error (0.5.13).
-            return Err(NetconfError::protocol_with(
+            let e = NetconfError::protocol_with(
                 "data arrived after the hello, before any request — refusing to switch \
                  to chunked framing with it still unread",
                 bytes_as_text(decoder.buffered()),
-            ));
+            );
+            return Err(with_stderr_at_end(e, &mut transport));
         }
         decoder.set_mode(mode);
 
@@ -427,7 +453,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
         }
         // Every request has been answered, so nothing is due from the device. Data
         // that is here all the same is something no request asked for: sent now, a
-        // request would read it as its answer.
+        // request would read it as its answer. What has arrived and not been read is
+        // taken from the transport first, without waiting (0.8.0).
+        let arrived = self.transport.take_arrived(BeforeRequest);
+        self.decoder.push(&arrived);
         if self.decoder.holds_data() {
             self.unanswered = Some(Unanswered::Unasked);
             return Err(NetconfError::protocol_with(
@@ -492,7 +521,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
     ///
     /// It also says when the device has sent data that no request asked for: with
     /// every request answered, nothing is due from the device, and what is there
-    /// before the next request goes out would be read as that request's answer.
+    /// before the next request goes out would be read as that request's answer —
+    /// what the session has read, and what has arrived and the transport hands over
+    /// without waiting just before the request goes out (0.8.0). What arrives after
+    /// that, while the request is on its way, is read as its answer.
     ///
     /// When it is `Some`, the session sends nothing more: every request is refused
     /// with a `Protocol` error that says the same. The device may have carried the
@@ -855,15 +887,33 @@ fn with_partial(e: NetconfError, decoder: &Decoder) -> NetconfError {
     }
 }
 
-/// `e` with all that is left of what the device wrote on stderr put after the text
-/// it carries, when `e` is a timeout of a session that ends before it began
-/// (0.8.0). Every other error is returned as it is, and nothing is taken for it.
+/// `e`, the error of a session that ends before it began, with all that is left of
+/// what the device wrote on stderr (0.8.0): put after the text a timeout carries, or,
+/// for an error that has no place of its own for it, around the error in
+/// [`WithStderr`](NetconfError::WithStderr) when there is any. An error that has a
+/// place of its own for it besides a timeout's — what the device said over SSH, or a
+/// `WithStderr` — is returned as it is, and nothing is taken for it.
 fn with_stderr_at_end<T: NetconfTransport>(mut e: NetconfError, transport: &mut T) -> NetconfError {
-    if let NetconfError::Timeout { stderr, .. } = &mut e {
-        let carried = Some(std::mem::take(stderr));
-        *stderr = joined_stderr(carried, transport.take_stderr_at_end(Ending)).unwrap_or_default();
+    match &mut e {
+        NetconfError::Timeout { stderr, .. } => {
+            let carried = Some(std::mem::take(stderr));
+            *stderr =
+                joined_stderr(carried, transport.take_stderr_at_end(Ending)).unwrap_or_default();
+            e
+        }
+        NetconfError::Transport(
+            TransportError::Closed { .. } | TransportError::SubsystemUnavailable { .. },
+        )
+        | NetconfError::CloseFailed { .. }
+        | NetconfError::WithStderr { .. } => e,
+        _ => match transport.take_stderr_at_end(Ending) {
+            Some(stderr) if !stderr.is_empty() => NetconfError::WithStderr {
+                stderr,
+                error: Box::new(e),
+            },
+            _ => e,
+        },
     }
-    e
 }
 
 /// Two texts the device wrote on stderr as one, `first` before `then`, joined by a
@@ -965,6 +1015,11 @@ pub(crate) fn redact_content(e: NetconfError) -> NetconfError {
                 .into_iter()
                 .map(|(step, e)| (step, redact_content(e)))
                 .collect(),
+        },
+        // `stderr` is redacted and made printable by the transport, as a timeout's is.
+        NetconfError::WithStderr { stderr, error } => NetconfError::WithStderr {
+            stderr,
+            error: Box::new(redact_content(*error)),
         },
         other => other,
     }

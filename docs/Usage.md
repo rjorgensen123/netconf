@@ -527,7 +527,8 @@ commit history read by `commit`.
 
 **What the device writes on stderr reaches you too.** Junos puts its explanation there when
 something is wrong with the NETCONF subsystem itself. A request that fails brings it in its error:
-`Timeout` has it in `stderr`, a closed connection in `ssh.stderr`, a refused subsystem in `stderr`.
+`Timeout` has it in `stderr`, a closed connection in `ssh.stderr`, a refused subsystem in `stderr`,
+and a hello that `connect` cannot use comes inside `WithStderr`, with the text in `stderr`.
 When the request went well and the device wrote something all the same, ask for it:
 
 ```rust
@@ -647,6 +648,7 @@ verify that the framing is handled.
 | `WithReplies` | an operation failed after some of its requests went through | handle `error`; `replies` are the device's answers to the lock, the load, the discard and the unlock among those, not to the reads |
 | `CleanupFailed` | an operation failed, and the cleanup after it failed too | handle `error`; `cleanup` is each step that failed |
 | `CloseFailed` | `close()` failed | handle `error`; `end` has the warnings the session held |
+| `WithStderr` | the hello exchange of `connect` failed with an error that has no place for what the device wrote on stderr — a hello that cannot be used — and the device wrote something | handle `error`; `stderr` is what the device wrote |
 
 ### A request that got no answer
 

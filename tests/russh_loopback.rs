@@ -89,6 +89,25 @@ enum Device {
     /// A small NETCONF device like `ClosesCleanly`, without the banner, that offers
     /// this one key exchange and no other.
     OnlyKeyExchange(russh::kex::Name),
+    /// Sends a hello without capabilities, and writes nothing on stderr.
+    SendsAnUnusableHello,
+    /// Writes on stderr a line it does not end, then sends a hello without
+    /// capabilities.
+    WritesAnUnendedLineThenSendsAnUnusableHello,
+    /// Sends its hello when the subsystem opens, answers every request with `<ok/>`
+    /// and the request's `message-id`, `<close-session/>` included, and at the
+    /// client's EOF sends the subsystem's exit status and closes the channel.
+    AnswersEveryRequest,
+    /// Like `AnswersEveryRequest`, and right after its answer to the first request
+    /// sends, on its own and as a message of its own, `UNASKED`: an `<rpc-reply>`
+    /// with `<ok/>` and no `message-id`.
+    AnswersThenSendsUnasked,
+    /// Answers the first request like `AnswersEveryRequest`, and right after it ends
+    /// the subsystem on its own: EOF, its exit status, a close.
+    AnswersThenEndsTheSubsystem,
+    /// Answers the first request like `AnswersEveryRequest`, and right after it
+    /// sends its exit status and disconnects on its own, saying why.
+    AnswersThenDisconnects,
 }
 
 /// What the devices that write and never send a hello write last on stderr: a line
@@ -168,8 +187,45 @@ impl Device {
             Device::WritesAnUnendedLine => "writes-an-unended-line",
             Device::WritesAnEndedThenAnUnendedLine => "writes-an-ended-then-an-unended-line",
             Device::OnlyKeyExchange(_) => "only-key-exchange",
+            Device::SendsAnUnusableHello => "sends-an-unusable-hello",
+            Device::WritesAnUnendedLineThenSendsAnUnusableHello => {
+                "writes-an-unended-line-then-sends-an-unusable-hello"
+            }
+            Device::AnswersEveryRequest => "answers-every-request",
+            Device::AnswersThenSendsUnasked => "answers-then-sends-unasked",
+            Device::AnswersThenEndsTheSubsystem => "answers-then-ends-the-subsystem",
+            Device::AnswersThenDisconnects => "answers-then-disconnects",
         }
     }
+}
+
+/// What `AnswersThenSendsUnasked` sends on its own: a whole `<rpc-reply>` without a
+/// `message-id`, which Junos also sends.
+const UNASKED: &str =
+    "<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><ok/></rpc-reply>]]>]]>";
+
+/// Every request a device that answers requests was sent, with the port of that
+/// device, in order, from every test in this file.
+static REQUESTS: Mutex<Vec<(u16, String)>> = Mutex::new(Vec::new());
+
+/// The requests the device on `port` was sent.
+fn requests_to(port: u16) -> Vec<String> {
+    REQUESTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(on, _)| *on == port)
+        .map(|(_, request)| request.clone())
+        .collect()
+}
+
+/// The `message-id` `request` was sent with.
+fn message_id_of(request: &str) -> &str {
+    request
+        .split("message-id=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .unwrap_or_default()
 }
 
 struct Handler {
@@ -179,6 +235,10 @@ struct Handler {
     channels: Vec<Channel<Msg>>,
     /// The device has begun writing on stderr.
     dripping: bool,
+    /// The port the device listens on, for `REQUESTS`.
+    port: u16,
+    /// How many requests the device has answered.
+    answered: usize,
 }
 
 impl russh::server::Handler for Handler {
@@ -251,7 +311,11 @@ impl russh::server::Handler for Handler {
             | Device::HelloThenExplainsAndCloses
             | Device::HelloThenExplainsAndSendsEof
             | Device::ChattyThenExplainsAndCloses
-            | Device::OnlyKeyExchange(_) => {
+            | Device::OnlyKeyExchange(_)
+            | Device::AnswersEveryRequest
+            | Device::AnswersThenSendsUnasked
+            | Device::AnswersThenEndsTheSubsystem
+            | Device::AnswersThenDisconnects => {
                 session.channel_success(channel)?;
                 if let Device::Chatty | Device::ChattyThenExplainsAndCloses = self.device {
                     session.extended_data(channel, 1, &b"warning: chatty-hello\n"[..])?;
@@ -261,9 +325,19 @@ impl russh::server::Handler for Handler {
                              </capability></capabilities><session-id>9</session-id></hello>]]>]]>";
                 session.data(channel, hello.as_bytes())
             }
-            Device::ExplainsThenSendsAnUnusableHello => {
+            Device::ExplainsThenSendsAnUnusableHello
+            | Device::SendsAnUnusableHello
+            | Device::WritesAnUnendedLineThenSendsAnUnusableHello => {
                 session.channel_success(channel)?;
-                session.extended_data(channel, 1, EXPLANATION.as_bytes())?;
+                match self.device {
+                    Device::ExplainsThenSendsAnUnusableHello => {
+                        session.extended_data(channel, 1, EXPLANATION.as_bytes())?
+                    }
+                    Device::WritesAnUnendedLineThenSendsAnUnusableHello => {
+                        session.extended_data(channel, 1, UNENDED.as_bytes())?
+                    }
+                    _ => {}
+                }
                 let hello = "<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">\
                              <session-id>9</session-id></hello>]]>]]>";
                 session.data(channel, hello.as_bytes())
@@ -285,7 +359,12 @@ impl russh::server::Handler for Handler {
         channel: ChannelId,
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        if let Device::ClosesCleanly | Device::Chatty | Device::OnlyKeyExchange(_) = self.device {
+        if let Device::ClosesCleanly
+        | Device::Chatty
+        | Device::OnlyKeyExchange(_)
+        | Device::AnswersEveryRequest
+        | Device::AnswersThenSendsUnasked = self.device
+        {
             if let Device::Chatty = self.device {
                 session.extended_data(channel, 1, &b"chatty-goodbye"[..])?;
             }
@@ -371,6 +450,44 @@ impl russh::server::Handler for Handler {
                 session.exit_status_request(channel, 0)?;
                 session.close(channel)?;
             }
+            Device::AnswersEveryRequest
+            | Device::AnswersThenSendsUnasked
+            | Device::AnswersThenEndsTheSubsystem
+            | Device::AnswersThenDisconnects
+                if data.windows(4).any(|w| w == b"<rpc") =>
+            {
+                let request = String::from_utf8_lossy(data).into_owned();
+                let answer = format!(
+                    "<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\" \
+                     message-id=\"{}\"><ok/></rpc-reply>]]>]]>",
+                    message_id_of(&request)
+                );
+                REQUESTS.lock().unwrap().push((self.port, request));
+                session.data(channel, answer.into_bytes())?;
+                self.answered += 1;
+                if self.answered == 1 {
+                    match self.device {
+                        // A message of its own, not part of the answer's.
+                        Device::AnswersThenSendsUnasked => {
+                            session.data(channel, UNASKED.as_bytes())?
+                        }
+                        Device::AnswersThenEndsTheSubsystem => {
+                            session.eof(channel)?;
+                            session.exit_status_request(channel, 1)?;
+                            session.close(channel)?;
+                        }
+                        Device::AnswersThenDisconnects => {
+                            session.exit_status_request(channel, 1)?;
+                            session.disconnect(
+                                russh::Disconnect::ByApplication,
+                                "going down for maintenance",
+                                "en",
+                            )?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -425,6 +542,8 @@ async fn start(device: Device, timeouts: Timeouts) -> ConnectOptions {
             device,
             channels: Vec::new(),
             dripping: false,
+            port,
+            answered: 0,
         };
         if let Ok(session) = russh::server::run_stream(config, socket, handler).await {
             let _ = session.await;
@@ -1980,6 +2099,71 @@ async fn a_hello_that_does_not_come_carries_the_line_the_device_had_not_ended() 
     }
 }
 
+/// What the hello of the devices that send one without capabilities is, as the
+/// `Protocol` error carries it.
+const UNUSABLE_HELLO: &str =
+    "<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"><session-id>9</session-id></hello>";
+
+/// `connect` to `device`, which sends a hello without capabilities: the error.
+async fn connect_to_an_unusable_hello(device: Device) -> NetconfError {
+    let opts = start(device, Timeouts::default()).await;
+    let result = tokio::time::timeout(
+        Duration::from_secs(20),
+        netconf::NetconfSession::<RusshTransport>::connect(&opts),
+    )
+    .await
+    .expect("connect outlived its budget");
+    match result {
+        Err(e) => e,
+        Ok(_) => panic!("a hello without capabilities opened a session"),
+    }
+}
+
+/// Whether `e` is the error a hello without capabilities gives.
+fn is_the_unusable_hello(e: &NetconfError) -> bool {
+    matches!(
+        e,
+        NetconfError::Protocol { detail, received }
+            if detail == "hello without capabilities"
+                && received.as_deref() == Some(UNUSABLE_HELLO)
+    )
+}
+
+/// **A hello that cannot be used at `connect` comes with what the device wrote on
+/// stderr, around the error** (0.8.0): the `Protocol` error has no place for it, and
+/// the text is redacted.
+#[tokio::test]
+async fn an_unusable_hello_at_connect_comes_with_what_the_device_wrote_on_stderr() {
+    match connect_to_an_unusable_hello(Device::ExplainsThenSendsAnUnusableHello).await {
+        NetconfError::WithStderr { stderr, error } => {
+            assert_explained(&stderr);
+            assert!(is_the_unusable_hello(&error), "{error:?}");
+        }
+        other => panic!("expected WithStderr, got {other:?}"),
+    }
+}
+
+/// **A hello that cannot be used at `connect`, from a device that wrote nothing on
+/// stderr, is the `Protocol` error alone** (0.8.0).
+#[tokio::test]
+async fn an_unusable_hello_at_connect_without_stderr_is_the_protocol_error_alone() {
+    let e = connect_to_an_unusable_hello(Device::SendsAnUnusableHello).await;
+    assert!(is_the_unusable_hello(&e), "{e:?}");
+}
+
+/// **A hello that cannot be used at `connect` comes with the line on stderr the
+/// device had not ended** (0.8.0): the session ends there, so nothing more can come.
+#[tokio::test]
+async fn an_unusable_hello_at_connect_comes_with_the_line_the_device_had_not_ended() {
+    match connect_to_an_unusable_hello(Device::WritesAnUnendedLineThenSendsAnUnusableHello).await {
+        NetconfError::WithStderr { stderr, error } => {
+            assert_eq!(stderr, UNENDED);
+            assert!(is_the_unusable_hello(&error), "{error:?}");
+        }
+        other => panic!("expected WithStderr, got {other:?}"),
+    }
+}
+
 /// **A read has one clock** (0.7.0). The limit used to start again for every
 /// message on the channel, and the ones that carry no data do not end the read: a
 /// device that kept writing on stderr held one read until the session's deadline.
@@ -2136,4 +2320,206 @@ async fn a_connection_that_breaks_says_why() {
         events.iter().any(|e| e.contains("error=")),
         "the failure was not logged: {events:?}"
     );
+}
+
+/// A session on `device`, after the hello exchange, and the port the device
+/// listens on.
+async fn session_on(device: Device) -> (netconf::NetconfSession<RusshTransport>, u16) {
+    let opts = start(device, Timeouts::default()).await;
+    let transport = RusshTransport::connect(&opts)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the device opens the subsystem");
+    let session = netconf::NetconfSession::establish(transport, false)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the hello exchange");
+    (session, opts.port)
+}
+
+/// `inner` sent on `session` with the raw `rpc`, under a limit of its own.
+async fn request(
+    session: &mut netconf::NetconfSession<RusshTransport>,
+    inner: &str,
+) -> Result<String, NetconfError> {
+    tokio::time::timeout(Duration::from_secs(20), session.rpc(inner))
+        .await
+        .expect("the request outlived its budget")
+}
+
+/// How long the client waits after the first answer, so that what the device sends
+/// on its own after it has arrived.
+const ARRIVAL: Duration = Duration::from_millis(500);
+
+/// The request the tests below send.
+const REQUEST: &str = "<get-software-information/>";
+
+/// **Data the device sent on its own after the last answer stops the next request
+/// once it has arrived, read or not** (0.8.0). With every request answered, nothing
+/// is due from the device: the request is not sent, and the message is in the
+/// refusal.
+#[tokio::test]
+async fn data_the_device_sent_on_its_own_stops_the_next_request_once_it_has_arrived() {
+    let (mut s, port) = session_on(Device::AnswersThenSendsUnasked).await;
+    let first = request(&mut s, REQUEST)
+        .await
+        .expect("the first request is answered");
+    assert!(first.contains("message-id=\"1\""), "{first}");
+    tokio::time::sleep(ARRIVAL).await;
+
+    match request(&mut s, REQUEST).await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "the device sent data that no request asked for — the session is out of \
+                 step, and sends nothing more"
+            );
+            assert_eq!(received.as_deref(), Some(UNASKED));
+        }
+        other => panic!("expected the refusal, got {other:?}"),
+    }
+    assert_eq!(
+        s.unanswered().as_deref(),
+        Some("the device sent data that no request asked for on session 9")
+    );
+    // The device reads the close after every request sent before it.
+    tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .expect("close outlived its budget")
+        .map_err(|e| e.to_string())
+        .expect("the close");
+    let requests = requests_to(port);
+    assert_eq!(requests.len(), 1, "a second request was sent: {requests:?}");
+}
+
+/// **`close()` takes what the device sent on its own for the answer to
+/// `<close-session/>`** (0.8.0): it does not look for data before it sends. The
+/// device's own answer then comes after the session was closed.
+#[tokio::test]
+async fn close_takes_what_the_device_sent_on_its_own_for_the_answer_to_close_session() {
+    let (mut s, port) = session_on(Device::AnswersThenSendsUnasked).await;
+    request(&mut s, REQUEST)
+        .await
+        .expect("the first request is answered");
+    tokio::time::sleep(ARRIVAL).await;
+
+    let e = tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .expect("close outlived its budget")
+        .expect_err("the answer to <close-session/> comes after the close");
+    let text = e.to_string();
+    let NetconfError::CloseFailed { error, .. } = e else {
+        panic!("expected CloseFailed, got {text}");
+    };
+    match *error {
+        NetconfError::Transport(TransportError::Closed {
+            detail, partial, ..
+        }) => {
+            assert_eq!(detail, "the device sent data after the session was closed");
+            assert!(
+                partial.contains("message-id=\"2\"><ok/></rpc-reply>"),
+                "{partial}"
+            );
+        }
+        other => panic!("expected Closed, got {other}"),
+    }
+    let requests = requests_to(port);
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[1].contains("<close-session/>"), "{requests:?}");
+}
+
+/// **A device that sends nothing on its own answers two requests in a row**
+/// (0.8.0): the look before each request finds nothing, and changes nothing.
+#[tokio::test]
+async fn two_requests_in_a_row_are_answered_when_the_device_sends_nothing_on_its_own() {
+    let (mut s, port) = session_on(Device::AnswersEveryRequest).await;
+    let first = request(&mut s, REQUEST).await.expect("the first answer");
+    assert!(first.contains("message-id=\"1\""), "{first}");
+    tokio::time::sleep(ARRIVAL).await;
+    let second = request(&mut s, REQUEST).await.expect("the second answer");
+    assert!(second.contains("message-id=\"2\""), "{second}");
+    assert_eq!(s.unanswered(), None);
+
+    let end = tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .expect("close outlived its budget")
+        .map_err(|e| e.to_string())
+        .expect("a clean close");
+    assert_eq!(end.ssh.exit_status, Some(0));
+    let requests = requests_to(port);
+    assert_eq!(requests.len(), 3, "{requests:?}");
+}
+
+/// **A device that ends the subsystem between two requests ends the next request in
+/// `Closed`, with its exit status** (0.8.0): what the look before the request takes
+/// from the channel and is not data — the EOF, the exit status, the close — is left
+/// for the read, which meets it as it meets a message from the channel.
+#[tokio::test]
+async fn a_device_that_ends_the_subsystem_between_two_requests_ends_the_next_one_in_closed() {
+    let (mut s, _) = session_on(Device::AnswersThenEndsTheSubsystem).await;
+    request(&mut s, REQUEST)
+        .await
+        .expect("the first request is answered");
+    tokio::time::sleep(ARRIVAL).await;
+
+    match request(&mut s, REQUEST).await {
+        Err(NetconfError::Transport(TransportError::Closed {
+            detail,
+            partial,
+            ssh,
+        })) => {
+            assert_eq!(detail, "the device closed the netconf subsystem");
+            assert_eq!(partial, "");
+            assert_eq!(ssh.exit_status, Some(1));
+        }
+        other => panic!("expected Closed, got {other:?}"),
+    }
+    assert_eq!(
+        s.unanswered().as_deref(),
+        Some(
+            "request 2 (<get-software-information>) on session 9: the connection failed or \
+             ended before its answer"
+        )
+    );
+}
+
+/// **The exit status of a device that disconnects between two requests comes with
+/// the close** (0.8.0): the look before the next request takes it from the channel
+/// and leaves it for the close, so the send that finds the connection gone ends in
+/// `Closed` with the disconnect message alone.
+#[tokio::test]
+async fn the_exit_status_of_a_device_that_disconnects_between_two_requests_comes_with_the_close() {
+    let (mut s, _) = session_on(Device::AnswersThenDisconnects).await;
+    request(&mut s, REQUEST)
+        .await
+        .expect("the first request is answered");
+    tokio::time::sleep(ARRIVAL).await;
+
+    match request(&mut s, REQUEST).await {
+        Err(NetconfError::Transport(TransportError::Closed {
+            detail,
+            partial,
+            ssh,
+        })) => {
+            assert_eq!(detail, "channel closed");
+            assert_eq!(partial, "");
+            assert_eq!(ssh.exit_status, None);
+            let d = ssh.disconnect.expect("the disconnect message");
+            assert_eq!(d.description, "going down for maintenance");
+        }
+        other => panic!("expected Closed, got {other:?}"),
+    }
+    assert_eq!(
+        s.unanswered().as_deref(),
+        Some(
+            "request 2 (<get-software-information>) on session 9: the connection failed or \
+             ended before its answer"
+        )
+    );
+    let end = tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .expect("close outlived its budget")
+        .map_err(|e| e.to_string())
+        .expect("the close");
+    assert_eq!(end.ssh.exit_status, Some(1));
 }

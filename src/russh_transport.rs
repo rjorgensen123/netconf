@@ -13,6 +13,7 @@
 //! `ssh-key` documentation. Note that russh 0.45 produced bare base64, so values
 //! pinned against that version do not match.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use async_trait::async_trait;
@@ -22,7 +23,7 @@ use tokio::time::timeout;
 use crate::error::{ExitSignal, NetconfError, SshDisconnect, SshMessages, TransportError};
 use crate::framing::DEFAULT_MAX_MESSAGE;
 use crate::transport::{
-    Auth, ConnectOptions, Ending, NetconfTransport, ReplyBudget, SshPolicy, Timeouts,
+    Auth, BeforeRequest, ConnectOptions, Ending, NetconfTransport, ReplyBudget, SshPolicy, Timeouts,
 };
 use crate::wire::printable;
 
@@ -542,6 +543,55 @@ fn skip_empty_data(data: &[u8], logged: &mut bool) -> bool {
     true
 }
 
+/// The next message when the channel hands one over at once — `Some` of what
+/// `Channel::wait` returns, which is `None` when the channel has ended — and `None`
+/// when it has none to hand over (0.8.0).
+///
+/// It does not wait: the receive is polled once, with a waker that does nothing,
+/// and given up when it is not ready. tokio's receive takes a message off its queue
+/// only in the poll that returns it, so giving it up takes nothing. tokio also
+/// answers not ready when the task has used up its cooperative budget for this
+/// turn; the message is then left for the read.
+fn ready_message(
+    channel: &mut russh::Channel<russh::client::Msg>,
+) -> Option<Option<russh::ChannelMsg>> {
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    match std::pin::pin!(channel.wait()).poll(&mut cx) {
+        std::task::Poll::Ready(msg) => Some(msg),
+        std::task::Poll::Pending => None,
+    }
+}
+
+/// The most messages `take_arrived` holds for the next read or the close (0.8.0).
+/// It bounds what a device that keeps sending can put there while requests are
+/// refused before they are sent: what is not taken stays on the channel, where
+/// russh's own queue holds the device back.
+const MAX_HELD: usize = 256;
+
+/// The loop of `take_arrived` over the messages `next` hands over (0.8.0): the
+/// data with bytes in it goes to `arrived` and every other message to `held`,
+/// until `next` has none to hand over, the channel has ended, or `held` holds
+/// `MAX_HELD`.
+fn take_ready(
+    held: &mut VecDeque<russh::ChannelMsg>,
+    arrived: &mut Vec<u8>,
+    mut next: impl FnMut() -> Option<Option<russh::ChannelMsg>>,
+) {
+    while held.len() < MAX_HELD {
+        let Some(msg) = next() else {
+            break;
+        };
+        match msg {
+            Some(russh::ChannelMsg::Data { data }) if !data.is_empty() => {
+                arrived.extend_from_slice(&data);
+            }
+            Some(other) => held.push_back(other),
+            // The channel has ended, and the next read finds it so.
+            None => break,
+        }
+    }
+}
+
 /// What a closed channel means. **If the device said something — on stderr, or over
 /// SSH — THAT is the answer**: `Closed`, carrying it in `ssh` (0.5.13; `Io` with the
 /// stderr before, and what it said over SSH was dropped. The stderr was part of
@@ -633,6 +683,11 @@ pub struct RusshTransport {
     /// Data that arrived before the device answered the subsystem request, handed
     /// out by the first `recv`. See `await_subsystem`.
     pending: Option<Bytes>,
+    /// The messages `take_arrived` took from the channel and did not hand over as
+    /// data, in the order they came, at most `MAX_HELD` (0.8.0). `recv` and
+    /// `close` take them before the channel's next message, and handle them as they
+    /// handle that.
+    held: VecDeque<russh::ChannelMsg>,
     /// What the device has said over SSH: its banner and disconnect message, from
     /// the handler, and the subsystem's exit status or signal, from the channel. It
     /// goes with the error a closed channel or connection brings (0.5.13).
@@ -1198,6 +1253,7 @@ impl RusshTransport {
             stderr: Arc::new(StdMutex::new(stderr)),
             failed,
             pending,
+            held: VecDeque::new(),
             said,
             eof: false,
             closed: false,
@@ -1453,6 +1509,25 @@ impl NetconfTransport for RusshTransport {
             .take(true)
     }
 
+    /// The data among the messages the channel hands over at once, and the data
+    /// that came before the subsystem was answered, if a read has not taken it
+    /// (0.8.0). No wait, no time limit spent, nothing sent. Every other message —
+    /// stderr, the EOF, an exit status or signal, the close, an empty data message
+    /// — is held, in order, for `recv` or `close`, which handle it as they handle
+    /// a message from the channel, before the channel's next one. Once
+    /// `MAX_HELD` messages are held, nothing more is taken from the channel: the
+    /// rest waits there for the next read or the close.
+    fn take_arrived(&mut self, _before: BeforeRequest) -> Vec<u8> {
+        let mut arrived = self
+            .pending
+            .take()
+            .map(|data| data.to_vec())
+            .unwrap_or_default();
+        let channel = &mut self.channel;
+        take_ready(&mut self.held, &mut arrived, || ready_message(channel));
+        arrived
+    }
+
     async fn recv(&mut self) -> Result<Bytes, NetconfError> {
         // One clock for the whole read (0.7.0). The limit used to start again for
         // every message on the channel, and the ones that carry no data — stderr,
@@ -1481,7 +1556,12 @@ impl NetconfTransport for RusshTransport {
             if let Some(data) = self.pending.take() {
                 return Ok(data);
             }
-            let msg = match timeout(budget, self.channel.wait()).await {
+            // What `take_arrived` held comes before the channel's next message (0.8.0).
+            let msg = match self.held.pop_front() {
+                Some(msg) => Ok(Some(msg)),
+                None => timeout(budget, self.channel.wait()).await,
+            };
+            let msg = match msg {
                 Ok(msg) => msg,
                 Err(_) if self.eof => {
                     return self.ended_read();
@@ -1570,7 +1650,13 @@ impl NetconfTransport for RusshTransport {
                 let Some(budget) = left.filter(|left| !left.is_zero()) else {
                     break;
                 };
-                match timeout(budget, self.channel.wait()).await {
+                // What `take_arrived` held comes before the channel's next message
+                // (0.8.0).
+                let msg = match self.held.pop_front() {
+                    Some(msg) => Ok(Some(msg)),
+                    None => timeout(budget, self.channel.wait()).await,
+                };
+                match msg {
                     Err(_) | Ok(None) | Ok(Some(russh::ChannelMsg::Close)) => break,
                     Ok(Some(russh::ChannelMsg::Data { data })) => {
                         let lost = keep_late(&mut after, &data, DEFAULT_MAX_MESSAGE);
@@ -1922,7 +2008,9 @@ impl DeviceCheck {
 
     /// The step that did not answer or was refused, with the error it stopped with
     /// — the error `connect` or the session would have returned, the device's own
-    /// words in it, redacted. `None` when every step answered.
+    /// words in it, redacted; at a hello the check cannot use, without the
+    /// [`WithStderr`](NetconfError::WithStderr) around it, whose text is in
+    /// [`stderr`](Self::stderr) (0.8.0). `None` when every step answered.
     pub fn stopped(&self) -> Option<(CheckStep, &NetconfError)> {
         self.stopped.as_ref().map(|(step, _, error)| (*step, error))
     }
@@ -2019,11 +2107,13 @@ impl std::fmt::Display for DeviceCheck {
 ///
 /// **Always a report.** Once the connection is started, what comes back is a
 /// [`DeviceCheck`], whether every step answered or one stopped — the step, and the
-/// error `connect` would have returned, are in it. `Err` is only what `connect`
-/// refuses before anything is connected, as `Transport(InvalidOptions)` — no pinned
-/// host key or one that is not a fingerprint, a `Custom` policy that breaks its
-/// rules, time limits out of range, a host or username that cannot be right, port
-/// 0 (0.8.0): then nothing was checked.
+/// error `connect` would have returned, are in it; at a hello the check cannot
+/// use, what the device wrote on stderr is in [`DeviceCheck::stderr`] rather than
+/// around the error (0.8.0). `Err` is only what `connect` refuses before anything
+/// is connected, as `Transport(InvalidOptions)` — no pinned host key or one that is
+/// not a fingerprint, a `Custom` policy that breaks its rules, time limits out of
+/// range, a host or username that cannot be right, port 0 (0.8.0): then nothing was
+/// checked.
 ///
 /// **Nothing is left behind.** The connection is ended when the check is over,
 /// however it ended.
@@ -2089,6 +2179,13 @@ pub async fn check_device(opts: &ConnectOptions) -> Result<DeviceCheck, NetconfE
 
     let session = match timeout(left(), NetconfSession::establish(transport, true)).await {
         Ok(Ok(session)) => session,
+        // `establish` has taken what was left in the store, for an error that has no
+        // place for it (0.8.0): the text goes in the report, and the error it came
+        // around is where the check stopped.
+        Ok(Err(NetconfError::WithStderr { stderr, error })) => {
+            check.stderr = Some(stderr);
+            return Ok(stop(check, progress, CheckStep::Hello, *error));
+        }
         // What the error does not carry is still in the store; the check ends here,
         // so all of it goes in the report (0.8.0).
         Ok(Err(e)) => {
@@ -2826,6 +2923,46 @@ mod empty_data_tests {
         assert!(skip_empty_data(b"", &mut logged));
         assert!(logged);
         assert!(!skip_empty_data(b"]]>]]>", &mut logged));
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use std::collections::VecDeque;
+
+    use bytes::Bytes;
+
+    use super::{MAX_HELD, take_ready};
+
+    /// **The look before a request stops taking from the channel once `MAX_HELD`
+    /// messages are held** (0.8.0): from a device that keeps writing on stderr, the
+    /// rest stays on the channel, and a later look takes nothing more. Data before
+    /// the bound is taken.
+    #[test]
+    fn the_look_stops_taking_from_the_channel_once_max_held_messages_are_held() {
+        let mut taken = 0;
+        let (mut held, mut arrived) = (VecDeque::new(), Vec::new());
+        take_ready(&mut held, &mut arrived, || {
+            taken += 1;
+            Some(Some(if taken == 1 {
+                russh::ChannelMsg::Data {
+                    data: Bytes::from_static(b"<rpc-reply/>"),
+                }
+            } else {
+                russh::ChannelMsg::ExtendedData {
+                    data: Bytes::from_static(b"busy\n"),
+                    ext: 1,
+                }
+            }))
+        });
+        assert_eq!(arrived, b"<rpc-reply/>");
+        assert_eq!(held.len(), MAX_HELD);
+        assert_eq!(taken, MAX_HELD + 1, "a message was taken past the bound");
+
+        take_ready(&mut held, &mut arrived, || {
+            panic!("a later look took a message past the bound")
+        });
+        assert_eq!(held.len(), MAX_HELD);
     }
 }
 

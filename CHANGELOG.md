@@ -25,9 +25,18 @@ Every notable change to this crate is recorded here. The format follows
   exchanges first: `mlkem768x25519-sha256`, `sntrup761x25519-sha512` and its `@openssh.com` name,
   `mlkem1024nistp384-sha384` and `mlkem768nistp256-sha256` (RFC 10042, RFC 9941). A device that has
   none of them negotiates as before, and `Custom` may name them.
+- 2026-12-05 — Data a device sends that no request asked for is caught also when it has arrived and
+  has not been read: the session looks, without waiting, just before each request. What arrives
+  while a request is on its way is still read as its answer.
 - 2026-12-05 — A hello that ends with an element left open is refused, as a reply is. A tab, a
   carriage return or a line feed written directly in a filter's attribute value refuses the filter;
   the XML reader turned them into a space.
+
+### Added
+
+- 2026-12-05 — `NetconfError::WithStderr`: when the hello at `connect` or `establish` cannot be used
+  and the device wrote on stderr, the error comes inside it with that text, which was lost before.
+  When the device wrote nothing, the error comes as before.
 
 ### Changed
 

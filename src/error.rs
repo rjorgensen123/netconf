@@ -12,9 +12,10 @@
 //! out (`Timeout`), a request the session refused (`Policy`), the outcomes around a
 //! commit (`Drift`, `ChangedSinceConfirmed`, `CommittedThenFailed`,
 //! `CommitUnanswered`), an operation that failed after some of its requests went
-//! through or whose cleanup failed too (`WithReplies`, `CleanupFailed`), and a
-//! failed close (`CloseFailed`). Malformed input always produces an error, **never
-//! a panic**.
+//! through or whose cleanup failed too (`WithReplies`, `CleanupFailed`), a failed
+//! close (`CloseFailed`), and an error of the hello exchange with what the device
+//! wrote on stderr around it (`WithStderr`). Malformed input always produces an
+//! error, **never a panic**.
 
 use std::fmt;
 
@@ -155,6 +156,20 @@ pub enum NetconfError {
         /// device said over SSH when closing the transport went through.
         end: Box<crate::session::SessionEnd>,
     },
+    /// The hello exchange of [`connect`](crate::NetconfSession::connect) or
+    /// [`establish`](crate::NetconfSession::establish) failed with an error that has
+    /// no place of its own for what the device wrote on stderr, such as a hello the
+    /// session cannot use, and the device had written something there (0.8.0): the text is
+    /// here, so it is not lost with the session. When it wrote nothing, the error
+    /// comes as it is.
+    WithStderr {
+        /// What the device wrote on the subsystem's stderr and had not been handed
+        /// over yet, the line it had not ended included (0.8.0) — see
+        /// [`SshMessages::stderr`].
+        stderr: String,
+        /// What failed, as it came back.
+        error: Box<NetconfError>,
+    },
 }
 
 /// The detail behind the transport branch. Algorithm negotiation has its own
@@ -271,17 +286,18 @@ pub struct SshMessages {
     /// Each piece of it is handed over once, to whoever it concerns: in the error
     /// of the request that failed — here, in
     /// [`Timeout`](NetconfError::Timeout), or in `SubsystemUnavailable`, which
-    /// has a field of its own for it — by
+    /// has a field of its own for it — around the error of a hello that cannot be
+    /// used, at `connect` or `establish`, in
+    /// [`WithStderr`](NetconfError::WithStderr) (0.8.0), by
     /// [`take_stderr`](crate::NetconfSession::take_stderr) when nothing failed,
     /// and what is left when the session closes, in
     /// [`SessionEnd::ssh`](crate::session::SessionEnd::ssh) — also when the device
     /// ends it without answering `<close-session/>` (0.8.0). A line is handed over
     /// when the device has ended it; one it has not ended waits for the end of
-    /// the session, a hello that does not come included (0.8.0). It reaches no
-    /// one when the device's hello cannot be used, at `connect` or `establish` —
-    /// `check_device` has it in its report — when a session is dropped without
-    /// `close`, and when `check_device` runs out of its own time while closing
-    /// after a close the device did not answer.
+    /// the session, a hello that does not come or cannot be used included
+    /// (0.8.0). It reaches no one when a session is dropped without `close`, and
+    /// when `check_device` runs out of its own time while closing after a close
+    /// the device did not answer.
     ///
     /// It is free text from the device, and it is treated as sensitive: redacted
     /// with [`redact_secrets`](crate::redact::redact_secrets) whatever the policy,
@@ -637,6 +653,10 @@ impl fmt::Display for NetconfError {
                     write!(f, "{sep}{step}: {e}")?;
                 }
                 Ok(())
+            }
+            NetconfError::WithStderr { stderr, error } => {
+                write!(f, "{error}")?;
+                write_stderr(f, stderr)
             }
         }
     }
