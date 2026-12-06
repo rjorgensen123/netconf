@@ -4,9 +4,11 @@
 //!
 //! The model is **WHAT × WHERE**. Each rule says «in this place (WHERE) these
 //! operations (WHAT) are permitted». Everything else is refused: **default-deny**.
-//! On top of that sits an **absolute floor**: `delete` of a protected top-level tree
-//! is refused under every policy but `all_free`, the one policy that may delete
-//! everything on the device, a top-level tree included.
+//! On top of that sits a **floor** no rule can override: `delete` of a protected
+//! top-level tree — the default ones, or the list given to
+//! [`new`](ConfigPolicy::new), which may be empty — or of a whole logical system or
+//! tenant. `all_free` has no floor: it is the one policy that may delete everything
+//! on the device, a top-level tree included.
 //!
 //! The filter is *generic*. It is expressed over configuration paths and operations,
 //! never over what those changes mean to the caller. This crate owns the mechanism
@@ -594,13 +596,15 @@ impl ConfigPolicy {
     /// `show configuration`, as tokens; **an empty list means the whole
     /// configuration**, which requires a grant on EVERY sensitive tree. Only the first
     /// token is a tree, and only it is judged: `show configuration protocols bgp group
-    /// x` used to be refused because `group` is a prefix of `groups`. Junos
+    /// x` used to be refused because `group` is a prefix of `groups`. Under a logical
+    /// system or tenant the word after its name is judged, or the read counts as a
+    /// read of the whole. Junos
     /// abbreviations — «sys» for «system» — are treated prefix-tolerantly on the
     /// refusal side, which is fail-closed.
     ///
     /// `get_configuration` does not use the prefix rule: its targets are XML element
-    /// names, which are never abbreviated, and are matched exactly — every element,
-    /// nested ones included.
+    /// names, which are never abbreviated, and are put in lowercase and matched whole —
+    /// every element, nested ones included.
     pub fn check_config_read(&self, targets: &[String]) -> Result<(), String> {
         self.check_read(targets, true)
     }
@@ -985,7 +989,7 @@ impl ConfigPolicy {
             Mode::AllFree(access) => {
                 return format!(
                     "all-free({access:?}): access level only — no scope rules, no floor, \
-                     nothing redacted"
+                     nothing redacted but the device's stderr"
                 );
             }
             Mode::ReadOnly => {
@@ -1011,7 +1015,8 @@ impl ConfigPolicy {
             ));
         }
         out.push(format!(
-            "floor: delete of {} protected top-level trees is always denied",
+            "floor: delete of {} protected top-level trees, or of a whole logical system or \
+             tenant, is always denied",
             self.protected_roots.len()
         ));
         out.join("\n")
@@ -1295,11 +1300,11 @@ impl ConfigPolicy {
         }
         // The absolute floor: never remove a top-level tree itself, which is a
         // single token.
-        // Compared case-insensitively. Junos itself is forgiving about case, so a
-        // floor that only recognises `system` and not `System` would be relying on
-        // default-deny to catch the difference. Default-deny does catch it today —
-        // but the floor is the one rule that is supposed to hold on its own, and a
-        // rule that holds only because another one also happens to is not a floor.
+        // Compared case-insensitively. A floor that only recognises `system` and not
+        // `System` would be relying on default-deny to catch the difference.
+        // Default-deny does catch it today — but the floor is the one rule that is
+        // supposed to hold on its own, and a rule that holds only because another one
+        // also happens to is not a floor.
         //
         // `wildcard delete <tree> *`, a literal `*`, deletes everything in the tree, and
         // is held to the floor as `delete <tree>` is (0.5.13).

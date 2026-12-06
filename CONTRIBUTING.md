@@ -44,9 +44,11 @@ the crate is small enough to reason about. Say what you are trying to do rather 
 which function you want — the problem is easier to judge than the solution.
 
 **One request will not be granted:** a way to relax the configuration filter from
-outside. The filter is bound to the session, it is default-deny, and it has an absolute
-floor that holds under every policy but `all_free` — the one policy that turns the
-filter off, chosen out loud. That is the crate's whole reason for existing. A
+outside. The filter is bound to the session, it is default-deny, and it has a floor no
+rule can override. Two choices set the floor aside, both made out loud:
+`ConfigPolicy::new` takes a floor of the consumer's own, where an empty list protects no
+top-level tree but a whole logical system or tenant still cannot be deleted, and
+`all_free` turns the filter off. That is the crate's whole reason for existing. A
 consumer chooses what to permit by building a policy, never by getting around one.
 
 ## If you are filing an issue

@@ -32,11 +32,7 @@ deny = [{ name = "aws-lc-rs" }, { name = "aws-lc-sys" }]
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# crates.io and nothing else. Every dependency of this crate is public, krypto
-# included, so there is no second registry to allow — and listing one anyway was
-# not harmless. The private registry's URL sat in this file, which travels with
-# the repo wherever it goes, and the allowance made it possible for a dependency
-# to quietly come from there instead. This line is now the guard: name a private
-# registry on any dependency and `cargo deny check` says so, in those words,
-# instead of the build failing later with a type error about identical code.
+# crates.io and nothing else: every dependency of this crate is public, krypto
+# included. A dependency taken from any other registry fails `cargo deny check`,
+# rather than the build failing later with a type error about identical code.
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]

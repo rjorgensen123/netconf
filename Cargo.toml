@@ -37,9 +37,9 @@ tracing = "0.1"
 # At least russh 0.66.0: it has the fixes for the advisories GHSA-x27v-4rm5-89m6
 # and GHSA-x28r-6p66-v6mv, and no 0.65 release has them.
 #
-# `default-features = false` is not decoration: russh's defaults include
-# aws-lc-rs, which would put a second cryptographic backend in the tree next to
-# the ring backend the rest of the stack uses. We pick ring explicitly.
+# `default-features = false` is not decoration: russh runs on ring, and its
+# defaults include aws-lc-rs, which would add a second cryptographic backend to
+# the tree. We pick ring explicitly.
 #
 # russh 0.66 puts the optional algorithms behind features. The list turns on the
 # DH and ECDH key exchanges, the post-quantum hybrid key exchanges `Modern`

@@ -208,8 +208,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
     ///
     /// It exists so a consumer can ask the transport about things the NETCONF layer
     /// knows nothing about — above all which host key SSH actually saw
-    /// (`RusshTransport::observed_host_key`). Without it the enrollment information
-    /// would have to be either discarded or duplicated up through the layers.
+    /// (`RusshTransport::observed_host_key`): on a connected transport, the key that
+    /// was pinned and verified. The key to enrol comes from `observe_host_key`.
     pub fn transport(&self) -> &T {
         &self.transport
     }
@@ -753,7 +753,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
         {
             return Err(with_partial(e, &self.decoder));
         }
-        // RFC 6241 §4.4: wait for the device's reply before tearing the transport
+        // RFC 6241: wait for the device's reply before tearing the transport
         // down. Closing immediately is an abrupt disconnect from the device's point
         // of view, and it loses whatever the device had to say about the session.
         // The wait is bounded by the transport's own read budget.

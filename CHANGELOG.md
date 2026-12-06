@@ -69,6 +69,11 @@ Every notable change to this crate is recorded here. The format follows
   or `Io`, no longer `AuthRejected`, and one that ends while the subsystem is awaited is no longer
   `SubsystemUnavailable`; a rejected password and a subsystem the device refuses are reported as
   before. The refusals of `Timeouts` print a duration as it was given: `500ms` read `0s`.
+- 2026-12-06 — The documents and the doc comments are corrected where they said something the code
+  does not do: among them the floor under `ConfigPolicy::new`, what `from_diff` compares, what a bare
+  `commit` leaves out, and the example for the mock transport in the guide. `describe()` says that
+  `all_free` still filters the device's stderr, and that a whole logical system or tenant cannot be
+  deleted under any list.
 
 ## [0.8.0-rc3]
 

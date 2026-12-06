@@ -41,9 +41,10 @@ pub struct PreparedChange {
     /// by [`REDACTED`](crate::redact::REDACTED), unless the policy has
     /// [`allow_secrets`](crate::policy::ConfigPolicy::allow_secrets) or is `all_free`.
     ///
-    /// It is the string the drift protection rests on, both for
-    /// [`confirm_commit`](NetconfSession::confirm_commit)'s own comparison and for a
-    /// consumer hashing it; a fresh diff under the same policy reads the same way.
+    /// [`confirm_commit`](NetconfSession::confirm_commit) compares it with a fresh
+    /// diff under the same policy only for a change built with
+    /// [`from_diff`](Self::from_diff); for one from `prepare_change` it compares the
+    /// device's own text, which the change keeps privately.
     /// Until 0.5.11 it was returned raw, and the redaction was the consumer's to
     /// apply before showing or storing it.
     pub diff: String,
@@ -110,7 +111,7 @@ impl PreparedChange {
     /// It is **not** what the drift check uses.
     /// [`confirm_commit`](crate::NetconfSession::confirm_commit) compares the diff
     /// strings themselves, byte for byte. A consumer that wants to carry an approval
-    /// across a restart should hash the raw [`diff`](Self::diff) with something it
+    /// across a restart should hash [`diff`](Self::diff) with something it
     /// trusts; this fingerprint is for correlating log lines, nothing more.
     pub fn fingerprint(&self) -> u64 {
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -128,8 +129,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// [`confirm_commit`](Self::confirm_commit) or [`abort_change`](Self::abort_change).
     ///
     /// The policy is the **session's** ([`set_policy`](Self::set_policy)); it is not
-    /// taken as a parameter. One policy, one enforcement point: the check here is
-    /// fail-fast, before the lock, and
+    /// taken as a parameter. One policy, one enforcement point: its rules are checked
+    /// fail-fast, before the lock; a `rename` or `copy` target is checked after the
+    /// lock, on a read of the candidate, when
     /// [`load_configuration`](Self::load_configuration) enforces the same policy
     /// again as defence in depth.
     pub async fn prepare_change(
@@ -218,6 +220,11 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// [`WithReplies`](NetconfError::WithReplies) when a request of the cleanup went
     /// through — and if the cleanup fails as well, as
     /// [`CleanupFailed`](NetconfError::CleanupFailed), carrying both.
+    ///
+    /// On a session that keeps the record of a confirmed commit — see
+    /// [`confirmed_commit`](Self::confirmed_commit) — the commit is withheld as
+    /// [`ChangedSinceConfirmed`](NetconfError::ChangedSinceConfirmed): the approved
+    /// change is itself a change in the candidate.
     ///
     /// **The comment is checked before anything is sent** (0.7.0), by the rule
     /// [`commit`](Self::commit) holds it to: one line of printable ASCII and a tab,

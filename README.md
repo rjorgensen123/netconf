@@ -39,10 +39,11 @@ speak the protocol — and that carries a set of filters for what is allowed to 
 
 **The filter is not configuration. It is the product.** A consumer of this crate is
 expected to hardcode the policy it wants, in its own source, and hand it to the session.
-From then on the rule is fixed: no read, command or change made through the crate's
-functions — not through a bug, not through a caller it did not anticipate, not through
-input that got further than it should have — reaches the equipment unless the policy
-already allowed it. The protection sits *below* the thing that might be wrong.
+From then on the session enforces it, and binding another replaces it: no read, command
+or change made through the crate's functions — not through a bug, not through a caller it
+did not anticipate, not through input that got further than it should have — reaches the
+equipment unless the policy bound to the session allows it. The protection sits *below*
+the thing that might be wrong.
 
 One call stands outside this, by name: `session.rpc(xml)` sends a request the caller
 wrote itself. netconf cannot read what such a request does, so no policy is asked. It
@@ -59,18 +60,19 @@ That is the whole idea. Everything else here exists to make it hold.
   refuses, as `ConfigPolicy::all_deny()` does. The consumer defines the policy it uses.
   The raw `session.rpc` is the one call outside the policy, as said above.
 - **An absolute floor.** Some things cannot be permitted at all, no matter what rules a
-  consumer writes: under the ordinary policy, rules can only ever narrow what it is
-  allowed to do. Two choices set the floor aside, and both are made out loud, in the
-  consumer's own source: `ConfigPolicy::new` takes a floor of the consumer's own, and
-  `all_free` turns the filter off. Under a floor of its own the rest of the filter holds
-  as before.
+  consumer writes: under the ordinary policy, rules add to what default-deny allows,
+  and none of them reaches past the floor. Two choices set the floor aside, and both are
+  made out loud, in the consumer's own source: `ConfigPolicy::new` takes a floor of the
+  consumer's own, and `all_free` turns the filter off. Under a floor of its own the rest
+  of the filter holds as before.
 - **Fail-closed parsing.** If a request cannot be understood well enough to judge it,
   it is refused. An unparsed request is never an allowed request.
 - **Reads are gated too.** Configuration is not only dangerous to write. Sensitive
   subtrees are gated, and what does come back has the device's secrets redacted before
   it reaches the consumer, unless the policy says otherwise.
-- **Commits are compared first.** Changes go through a compare-then-commit sequence with
-  a drift check, so a change is not applied on top of a device that moved underneath it.
+- **Commits can be compared first.** `prepare_change` and `confirm_commit` are a
+  compare-then-commit sequence with a drift check, so a change is not applied on top of a
+  device that moved underneath it; a bare `commit` compares nothing.
 - **The host key is verified**, with a credential-free path for first enrollment so that
   learning a device's identity does not require handing over a password first.
 
@@ -146,9 +148,10 @@ to reason about.
 - **No YANG model layer.** Requests go out as XML and replies come back as XML. What the
   content means is the caller's business.
 - **No multi-vendor abstraction.** Junos is what is built today, alongside the mock
-  transport. Everything above the wire is written against a transport trait, so another
-  vendor can be added — but no layer here pretends the vendors are the same, because with
-  one vendor that layer costs more than it gives.
+  transport. Everything above the wire is written against a transport trait, so that the
+  protocol logic runs without a device and another SSH implementation can be put in. No
+  layer here pretends the vendors are the same: with one vendor that layer costs more
+  than it gives.
 - **No SSH keys.** Device authentication is a transient password, taken as a secret type
   and wiped. Key-based auth is a different trust model and is not offered.
 - **No connection pooling, no retry policy, no scheduler.** A session is a session.

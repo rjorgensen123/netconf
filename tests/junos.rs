@@ -97,7 +97,7 @@ async fn commit_with_comment_includes_log() {
 /// what makes that true — send the wrong element and the device happily commits,
 /// or validates nothing, and the caller is told neither.
 #[tokio::test]
-async fn commit_check_validates_without_committing() {
+async fn commit_check_sends_the_check_element() {
     let (mut s, log) = session(vec![ok_reply()]).await;
     s.commit_check().await.unwrap();
     let sent = sent_str(&log);

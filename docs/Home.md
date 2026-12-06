@@ -33,7 +33,7 @@ knowing every quirk.
 | **Let the change roll back by itself** | the box reverts on its own if nobody confirms within the deadline |
 | **Deny changes that are not allowed** | a filter that stops dangerous changes *before* they are sent — see **[The filter](Filter.md)** |
 | **Hide secrets in what you fetch** | passwords and keys from the box are removed before they reach you, unless your policy asks for them |
-| **Verify who you are talking to** | the box's identity can be pinned, so you notice if someone swaps it |
+| **Verify who you are talking to** | logging in requires the box's identity to be pinned, so you notice if someone swaps it; observing it takes no pin |
 | **Test everything without equipment** | a simulated peer ships with the crate, so the protocol can be tested without a network |
 
 **[How to use netconf](Usage.md)** shows how each of them is done, with examples.
@@ -49,7 +49,7 @@ Just as important as what it can:
 
 - **It has no opinion about what you configure.** It does not know what a circuit or a customer is —
   it sends what you ask, and stops what you have told it to stop.
-- **It is Juniper-specific for now — a deliberate boundary.** Juniper devices
+- **It is Juniper-specific — a deliberate boundary.** Juniper devices
   across the board (SRX/EX/MX/everything), Junos and Junos Evo, plus the simulated peer (`mock`) —
   that IS netconf today. No cross-vendor abstraction, no YANG modelling: such a layer costs more
   than it gives with one vendor. Should more vendors ever be needed, *extending netconf* is the
@@ -75,8 +75,9 @@ That is not a recommendation, it is enforced by the type system — you *cannot*
 an ordinary string.
 
 **About old equipment:** the outdated SSH algorithms that older boxes require are **not
-forbidden** — the span we support requires them. But they are **visible**: the library can tell you
-when one of them is in use, so you can log it. And the choice is made **per box**, never globally.
+forbidden** — the span we support requires them. But they are **visible**: the library marks the
+log events of a connection made under a policy that offers them. And the choice is made **per
+box**, never globally.
 
 **About post-quantum key exchange:** the `Modern` SSH policy offers the post-quantum hybrid key
 exchanges first, ML-KEM (RFC 10042) and sntrup761 (RFC 9941) each joined with a classical one,

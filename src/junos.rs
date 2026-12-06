@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Typed Junos helpers on top of the generic RPC layer. Each builds a Junos RPC and
-//! sends it through [`NetconfSession::rpc`]. A consumer uses these rather than
-//! assembling XML by hand.
+//! Typed Junos helpers on top of the generic RPC layer. Each asks the session's
+//! policy first, builds a Junos RPC and sends it through the session's one generic
+//! request, the path [`NetconfSession::rpc`] takes too. A consumer uses these rather
+//! than assembling XML by hand.
 //!
 
 use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
@@ -97,7 +98,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
         Ok(reply)
     }
 
-    /// Load configuration into the candidate. `payload` is XML-escaped internally.
+    /// Load configuration into the candidate. `payload` is XML-escaped for `Set` and
+    /// `Text`; `Xml` is passed as written.
     ///
     /// **Enforces the session's policy.** This is the one write entry point that
     /// carries a payload, and the check happens HERE, inside the library, fail-closed:

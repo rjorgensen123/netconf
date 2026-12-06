@@ -30,19 +30,21 @@
 //! +  encrypted-password [SENSITIVE: hidden by netconf — allow_secrets() on the policy shows it]; ## SECRET-DATA
 //! ```
 //!
-//! ## The session applies it to everything it returns (0.5.11)
+//! ## What the session filters (0.5.11)
 //!
 //! Every reply a [`NetconfSession`](crate::NetconfSession) returns — `show` output,
-//! configuration, the compare diff, the raw `rpc` reply — passes this filter before
-//! it leaves the crate, unless the session's policy lets the device's secrets
+//! configuration, the compare diff, the raw `rpc` reply — and the device's text in an
+//! error, the hello and what the device said over SSH pass this filter before they
+//! leave the crate, unless the session's policy lets the device's secrets
 //! through: [`allow_secrets`](crate::policy::ConfigPolicy::allow_secrets), or
 //! `all_free`, which redacts nothing but what the device wrote on stderr, redacted
 //! whatever the policy. The marker says what was there and how to read it, so an
 //! operator sees that a value exists without seeing the value.
 //!
-//! The drift protection is unaffected: [`confirm_commit`](crate::NetconfSession::confirm_commit)
-//! compares a fresh diff with the approved one under the same policy, so both are
-//! redacted the same way or neither is. [`PreparedChange::diff`](crate::PreparedChange::diff)
+//! The drift protection is unaffected: for a change the session prepared,
+//! [`confirm_commit`](crate::NetconfSession::confirm_commit) compares the device's own
+//! text, and for one built from a stored diff, it compares that diff with a fresh one
+//! filtered under the session's policy. [`PreparedChange::diff`](crate::PreparedChange::diff)
 //! is the diff as the policy let it through; under a policy that lets secrets
 //! through, [`PreparedChange::redacted_diff`](crate::PreparedChange::redacted_diff) is
 //! the one to **show, log and store**, and the crate emits a `secrets_in_diff`

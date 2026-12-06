@@ -833,6 +833,23 @@ fn introspection_reports_default_deny_and_all_free() {
     assert!(free.describe().contains("all-free"));
 }
 
+/// **`describe` says what still holds** under `all_free`, where what the device
+/// wrote on stderr is redacted, and under an empty floor, where a whole logical
+/// system or tenant cannot be deleted.
+#[test]
+fn describe_says_what_holds_under_all_free_and_an_empty_floor() {
+    let free = ConfigPolicy::all_free(Access::Rwd).describe();
+    assert!(
+        free.contains("nothing redacted but the device's stderr"),
+        "{free}"
+    );
+    let empty = ConfigPolicy::new(&[]).describe();
+    assert!(
+        empty.contains("or of a whole logical system or tenant"),
+        "{empty}"
+    );
+}
+
 /// **A blank rule pattern records no rule** (0.8.0), as a blank `allow_command`
 /// grants nothing: as `Subtree`, a pattern with no words would match every path,
 /// and a blank value is what a missing setting becomes.
@@ -980,11 +997,11 @@ fn edit_is_refused_because_it_makes_later_lines_relative() {
     }
 }
 
-/// A statement with a trailing comment is left as it is. Deciding what is inside a
-/// quoted value and what is not is how a parser and the device come to disagree,
-/// and that gap is the bypass surface.
+/// A `/* */` inside a quoted value is text, and stays in the value as written.
+/// Deciding what is inside a quoted value and what is not is how a parser and the
+/// device come to disagree, and that gap is the bypass surface.
 #[test]
-fn a_trailing_comment_is_not_stripped_from_a_statement() {
+fn a_comment_inside_a_quoted_value_is_kept() {
     use netconf::policy::parse_set_payload;
     let c = parse_set_payload("set interfaces ge-0/0/1 description \"a /* b */ c\"")
         .expect("must parse");

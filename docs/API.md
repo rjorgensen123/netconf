@@ -182,8 +182,9 @@ transport's. `close()` reports a `Timeout` like any request, in `CloseFailed`.
   `MIN_CEILING`..=`MAX_CEILING`). Once a session's deadline is reached, every further send and
   read is refused as `session-ttl`, whatever the activity, so no request is sent or answered
   after it; a read after the device's EOF gives the close outcome instead (§9). The connection
-  itself ends when the session is closed or dropped; a session that is held and left unused is
-  ended by the SSH layer after `total` without traffic.
+  ends when `close` sends its disconnect; after a disconnect that could not be sent in time, for a
+  session that is dropped, and for one held and left unused, the SSH layer ends it once `total`
+  has passed without traffic.
 - **`total` — THIS session's TTL.** Your per-task message about how long this particular
   session gets to live: **≥ 1 s and ≤ the ceiling**. Small tasks do not need long lives; a
   sequence that must span a commit-confirmed window needs more.
@@ -924,7 +925,7 @@ pub struct PreparedChange {
 }
 
 impl PreparedChange {
- pub fn from_diff(diff: String) -> Self; // from a diff carried across a restart; compares redacted with redacted
+ pub fn from_diff(diff: String) -> Self; // from a diff carried across a restart; compared with a fresh diff filtered under the session's policy
  pub fn redacted_diff(&self) -> String; // equals diff unless the policy lets secrets through
  pub fn has_secrets(&self) -> bool;
  pub fn fingerprint(&self) -> u64; // FNV-1a 64-bit, stable across processes — for log/audit, not security
@@ -940,9 +941,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
 }
 ```
 
-**Phase 1** runs the policy check against the **session's** policy (`set_policy`;
+**Phase 1** checks the payload against the rules of the **session's** policy (`set_policy`;
 fail-fast, *before* anything is sent, before lock too), locks, loads the payload and fetches the
-`show | compare` diff. `load_configuration` re-enforces the same policy as defence in depth. The
+`show | compare` diff. `load_configuration` re-enforces the same policy as defence in depth, and
+checks a `rename` or `copy` target there, after the lock, on a read of the candidate. The
 candidate stays loaded and locked until phase 2 or `abort_change`. The device's answers to the
 lock and the load are in `PreparedChange::replies`, as `("lock", reply)` and
 `("load-configuration", reply)`; empty for a change built with `from_diff`. If the load or the
@@ -964,14 +966,19 @@ is `WithReplies { replies: [discard-changes, unlock], error: Drift { .. } }`.
 **as the device wrote it**: a change built by `prepare_change` keeps the raw diff in a
 private field for this comparison alone, so a change inside a value the policy redacts is drift
 too. A change built with `from_diff`, from a diff the consumer stored at approval, has no
-raw text and is compared with the fresh diff redacted under the session's policy. If anything
-changed in between, the consumer gets `NetconfError::Drift { fresh }`, carrying the fresh diff as
-the policy lets it through — redacted as `diff` is.
+raw text and is compared with the fresh diff filtered under the session's policy. Under a policy
+that lets secrets through nothing is filtered, so a stored `redacted_diff()` of a diff that carries
+secrets never equals it, and every attempt ends as drift. If anything changed in between, the
+consumer gets `NetconfError::Drift { fresh }`, carrying the fresh diff as the policy lets it
+through — redacted as `diff` is.
 That is the drift guard. A failure in phase 2 before the commit goes in — drift, a refusal from
 the device — discards the candidate and unlocks before the error is returned, so the device is not
 left locked with an unreviewed candidate. A request that got no answer — a timeout, a broken
-connection — is the exception: the session sends nothing more (§2), so no cleanup goes out, and
-closing the session is what ends the lock.
+connection, a call given up while it waits — is the exception: the session sends nothing more (§2),
+so no cleanup goes out, and closing the session is what ends the lock. On a session that keeps the
+record of a confirmed commit (§4), the commit is withheld as `ChangedSinceConfirmed` — the approved
+change is itself a change in the candidate — and, as after any failure before the commit, the
+candidate is discarded and the lock released.
 
 **The lock is the session's own.** The candidate is shared by everyone on the device, and a
 discard empties it whole. The session remembers whether it holds the lock — `lock` sets it,
@@ -1020,7 +1027,9 @@ across a restart hashes `diff` with something it trusts.
 ## 6. `ConfigPolicy` — the write filter
 
 The model is **WHAT × WHERE**: every rule says "in this place, these operations are allowed".
-Everything else is refused — **default-deny**. Plus a **floor** that only `all_free` goes past.
+Everything else is refused — **default-deny**. Plus a **floor** no rule goes past, and `all_free`
+has none: the protected top-level trees — under `new` the caller's own list, where an empty one
+protects none — and a whole logical system or tenant.
 Four kinds of policy: the ordinary one (`new`, `with_default_floor`), `read_only`,
 `all_free` and `all_deny` — see below.
 
@@ -1345,12 +1354,11 @@ business — consumers compose theirs as `grant`/`allow` chains. *(The rules tol
 ## 7. `redact` — the read filter
 
 `ConfigPolicy` is the *write* side. This is the *read* side: what we fetch **from** the device
-can carry the **device's** secrets. The session applies it to every reply, and to what
-the device sent that it hands on otherwise — in an error, the hello, what the device said over
-SSH — unless the policy has `allow_secrets` or is `all_free` (what the device wrote on stderr is
-redacted whatever the policy, §8) — `all_deny` redacts even with `allow_secrets`, since
-nothing it permits can carry a secret; the functions here are the same filter, for text the
-consumer holds itself.
+can carry the **device's** secrets. The session applies it to every reply, and to the device's
+text in an error, the hello and what the device said over SSH — unless the policy has
+`allow_secrets` or is `all_free` (what the device wrote on stderr is redacted whatever the policy,
+§8) — and `all_deny` redacts even with `allow_secrets`; the functions here are the same filter,
+for text the consumer holds itself.
 
 ```rust
 pub const REDACTED: &str = "[SENSITIVE: hidden by netconf — allow_secrets() on the policy shows it]";
@@ -1887,7 +1895,7 @@ decides nothing from it.
 | `Login` | the password login | `the login` |
 | `Netconf` | the channel and the `netconf` subsystem | `the NETCONF subsystem` |
 | `Hello` | the hello exchange: the NETCONF service answers | `the hello` |
-| `Request` | one request and its reply: `<close-session/>`, answered with `<ok/>` | `the request` |
+| `Request` | one request and its reply: `<close-session/>`, answered without an error or ended by the device without a word | `the request` |
 
 - **What it costs the device:** one connection, one login and one NETCONF session, opened and
   closed. No configuration is read, no command is run, and no policy is needed. `observe_host_key`

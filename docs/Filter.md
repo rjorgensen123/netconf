@@ -25,10 +25,10 @@ send.
 
 ## The policy is bound to the session
 
-A policy is bound once, with `session.set_policy(policy)`, and every typed helper on the session
-enforces it itself. **A session with no policy bound permits nothing** — no read, no `show`, no
-change — exactly as `ConfigPolicy::all_deny()`. The consumer decides what is permitted; until it
-does, netconf does nothing on its behalf.
+A policy is bound with `session.set_policy(policy)`, and every typed helper on the session
+enforces it itself; binding another replaces it. **A session with no policy bound permits
+nothing** — no read, no `show`, no change — exactly as `ConfigPolicy::all_deny()`. The consumer
+decides what is permitted; until it does, netconf does nothing on its behalf.
 
 The raw `session.rpc` is the one call outside the policy: it sends a request the caller wrote
 itself, which netconf cannot read, with or without a policy bound. The filter covers what is done
@@ -40,7 +40,7 @@ There are four kinds of policy:
 |---|---|
 | `ConfigPolicy::with_default_floor()` | the ordinary policy: reads and `show`, plus whatever you grant, under the floor. `ConfigPolicy::new(&[...])` is the same with a floor of your own: the list you give is the floor's trees, and an empty list protects none; a whole logical system or tenant cannot be deleted all the same |
 | `ConfigPolicy::read_only()` | reads and `show`, and **no change and no other command, whatever is granted** — `allow_command` and change grants have no effect on it |
-| `ConfigPolicy::all_free(access)` | the access level alone, on any path — no rules, no floor, nothing redacted. The filter is off, deliberately |
+| `ConfigPolicy::all_free(access)` | the access level alone, on any path — no rules, no floor, nothing redacted but what the device wrote on stderr. The filter is off, deliberately |
 | `ConfigPolicy::all_deny()` | nothing at all — what a session without a policy has |
 
 `all_free(Access::Rwd)` is the one policy with full control: it may delete anything, run any
@@ -145,9 +145,10 @@ read in, and the filter reads every line as a full path. Write every line with i
 
 Under `with_default_floor()` and `read_only()`, **an entire protected top-level tree cannot be
 deleted**, whatever the rules grant. `delete system`, `delete interfaces`, `delete protocols` and
-the like are refused — in any case, `delete System` too — and so are `deactivate`, `rename` and
-`wildcard delete <tree> *` of the tree. The floor exists because precisely those commands make a
-box unreachable or unmanageable in one second.
+the like are refused — in any case, `delete System` too — and so are `deactivate` and
+`wildcard delete <tree> *` of the tree. `rename <tree> to …` is refused before the floor is
+reached: the payload is rejected as a `rename` whose target cannot be read. The floor exists
+because precisely those commands make a box unreachable or unmanageable in one second.
 
 A word that is a prefix of a protected tree's name is taken as that tree, since the device may read
 the shorter word as the tree: `delete sys` is refused as `delete system` is, and so are
@@ -283,8 +284,9 @@ Where the gate applies:
 
 - **`get_configuration(Some(filter))`** — the filter is XML, read strictly: elements, attributes
   and text only; no declaration, doctype, processing instruction, comment or CDATA; every element
-  closed. Every element name in it, nested ones included, is checked exactly, and what goes to the
-  device is written out from what was read, so the gate and the device cannot disagree about it.
+  closed. Every element name in it, nested ones included, is read in lowercase and checked whole,
+  and what goes to the device is written out from what was read, so the gate and the device cannot
+  disagree about it.
   `None` is the whole configuration.
 - **`show configuration <tree>`** and **`show ephemeral-configuration [instance <name>] [merge]
   [<tree>]`** — the first word of the path is the tree. Junos abbreviations are honoured on the
@@ -342,10 +344,10 @@ What a command must look like:
 The policy governs what you may **change**. The read filter governs what is safe to **show**.
 
 Configuration from a box carries the box's own secrets, and they end up in a diff, in a log, in a
-backup. **The session redacts them in everything it returns:** `show` output, configuration, the
-compare diff, the raw `rpc` reply, the device's hello, and the device's text in an error — what it
-wrote in an `<rpc-error>`, what it said over SSH, a message cut short. Each secret is replaced by a
-marker that says what was there and how to read it:
+backup. **The session redacts them in** `show` output, configuration, the compare diff, the raw
+`rpc` reply, the device's hello, and the device's text in an error — what it wrote in an
+`<rpc-error>`, what it said over SSH, a message cut short. Each secret is replaced by a marker that
+says what was there and how to read it:
 
 ```text
 encrypted-password [SENSITIVE: hidden by netconf — allow_secrets() on the policy shows it]; ## SECRET-DATA
@@ -372,9 +374,10 @@ rather than too little.
   markers stay; the body goes. **A certificate is not a secret**, and is left as it is: a block
   labelled `CERTIFICATE` (or `X509 CERTIFICATE`, `TRUSTED CERTIFICATE`) is made to be shown.
   Every other block is redacted like a key — a public key on its own too, since it cannot be told
-  from an SSH key in PEM form, and a label the filter does not know. A certificate that stands as
-  the value of a secret statement, or on a line Junos marks `SECRET-DATA`, is redacted: what is
-  marked a secret is one.
+  from an SSH key in PEM form, and a label the filter does not know. What is marked a secret is
+  one: a certificate that stands as the value of a secret statement is redacted, and on a line
+  Junos marks `SECRET-DATA` the safety net below redacts from the line's second word on, so PEM
+  text that is the first word of such a line stays.
 - **SSH key blobs** — base64 that begins as an SSH public key does, whatever statement it is
   under. SSH public keys are treated as sensitive, and are redacted.
 - **the password in a URL** — `scp://user:password@host/path`. The user, the host and the path stay.
@@ -382,8 +385,9 @@ rather than too little.
   secret leaf even when the list does not know it
 
 The text is read as XML writes it: an entity is read as the character it stands for, so
-`&#x24;9&#x24;` is a `$9$`, and so is one written with leading zeros; a statement name glued to
-punctuation or a control character is still the name; an element is read by its local name, with any namespace prefix and attributes, and a
+`&#x24;9&#x24;` is a `$9$`, and so is one written with leading zeros; a statement name that is a
+secret wherever it stands is still the name when it is glued to punctuation or a control character;
+an element is read by its local name, with any namespace prefix and attributes, and a
 value that runs over several lines is redacted on all of them. A secret in a comment, in a CDATA
 section or in text that came from `&lt;…&gt;` is read like any other text, and text that looks like
 the marker gets no pass. Text the filter does not touch goes out exactly as it came in, and a second
@@ -479,7 +483,7 @@ secrets: redacted — allow_secrets() lets them through
 allow [Set, Delete] at "interfaces * unit *" (Subtree)
 allow [Set] at "interfaces * unit *" (Node)
 allow [Delete] at "interfaces * unit *" (Node)
-floor: delete of 26 protected top-level trees is always denied
+floor: delete of 26 protected top-level trees, or of a whole logical system or tenant, is always denied
 ```
 
 So a consumer with a dynamic rule system can pick a policy per task and still show what applies —

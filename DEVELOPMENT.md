@@ -36,7 +36,13 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   fails when one of the six helpers it calls is not refused on a session without a policy, or when
   anything is sent, and
   `absolute_floor_denies_deleting_a_top_level_tree` in `tests/policy.rs`, which fails when `delete`
-  of a tree of the default floor passes. The rest has no guard: it is read against the code.
+  of a tree of the default floor passes. Guards, for the lists: there,
+  `the_protected_trees_are_the_ones_the_filter_document_lists` and
+  `the_sensitive_read_trees_are_the_ones_the_filter_document_lists`, which fail when
+  `DEFAULT_PROTECTED_ROOTS` or `SENSITIVE_READ_ROOTS` is not the list in `docs/Filter.md`, and
+  `routing_is_the_only_known_tree_that_is_a_prefix_of_a_protected_one`, which fails when another
+  name in `KNOWN_TOP_LEVEL_HIERARCHIES` is a prefix of a protected tree. The rest has no guard: it
+  is read against the code.
 - **Fail-closed.** What cannot be understood well enough to judge is refused, an unknown verb
   included, and what the filter judges is what is sent. Guard, for the unknown verb:
   `unknown_verb_gives_parse_error_not_silent_skip` in `tests/policy.rs`, which fails when a payload
@@ -46,18 +52,27 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   unless the policy has `allow_secrets` or is `all_free`. Guard, for `command`, `get_configuration`
   and the raw `rpc`:
   `what_the_device_returns_is_redacted_unless_the_policy_allows_secrets` in `tests/junos.rs`, which
-  fails when a `$9$` password comes back as it was.
+  fails when a `$9$` password comes back as it was. Its time grows with its input. Guards, for four
+  inputs that took minutes: `a_run_of_open_angle_brackets_is_read_in_linear_time`,
+  `a_run_of_closing_tag_starts_is_read_in_linear_time`,
+  `deep_xml_over_many_lines_is_read_in_linear_time` and
+  `deep_text_blocks_over_many_lines_are_read_in_linear_time` in `tests/redact.rs`, which fail when
+  one of them takes five seconds or more.
 - **The NETCONF layer is written against the `NetconfTransport` trait, and the transport owns
   time.** Only `src/russh_transport.rs` uses russh. `NetconfSession` keeps no clock:
   `RusshTransport` enforces the time limits, `MockTransport` does not. The session sends one
   request at a time, and none on top of one that got no answer; the framing is chosen from the
   capabilities the hello announces. Guards: `after_a_timeout_the_session_sends_nothing_more` in
-  `tests/session.rs`, which fails when a request after one that timed out is not refused, and
+  `tests/session.rs`, which fails when a request after one that timed out is not refused,
+  `a_call_given_up_while_it_waits_leaves_its_request_unanswered` there, which fails when a call
+  after one whose future was dropped while it waited is not refused before anything is sent, and
   `both_1_1_negotiates_chunked`, which fails when a hello that announces 1.1 does not give chunked
   framing. The rest has no guard: it is read against the code.
 - **Compare-then-commit: what is committed is exactly what the operator saw, or nothing.**
   `confirm_commit` commits only when a fresh diff equals the approved one, compared as the device
-  wrote it; a change rebuilt with `PreparedChange::from_diff` is compared redacted on both sides. On
+  wrote it; a change rebuilt with `PreparedChange::from_diff` is compared with the fresh diff
+  filtered under the session's policy, so under a policy that lets secrets through a stored
+  `redacted_diff()` of a diff that carries secrets never equals it, and every attempt drifts. On
   drift it discards and unlocks. Guard: `drift_between_review_and_commit_aborts` in
   `tests/change.rs`, which fails when a diff that drifted is committed.
 - **The SSH policy is chosen per device, never globally, and russh's crypto backend is ring.**
@@ -93,38 +108,49 @@ against the code, and the checks (`check_target`, `Timeouts::validate`, the comm
 
 **An input a change adds gets an upper bound, an error that says when it is hit, and a line in
 `docs/API.md`.** Refused past a bound today: a message from the device over `DEFAULT_MAX_MESSAGE`
-(64 MiB) or in more than `MAX_CHUNKS` chunks, a reply whose errors gather more than 1 MiB of the
-device's text and a fixed cost per error and per entry, a commit comment over `MAX_COMMIT_COMMENT`
-characters, a confirm timeout outside 1 to 65535 minutes, port 0, and `Timeouts` with a ceiling
-outside one to ten minutes. Capped, and the text says
-so: the device's stderr at 4096 bytes a session, and what it sends after the close at
-`DEFAULT_MAX_MESSAGE`. Among inputs with no length limit: the host and the username (checked for
-being empty and for control characters, the host for whitespace too), a set payload, a filter, a
-command and the raw `rpc` request. Guards, for the message size, the chunk count and the commit
-comment: `chunked_over_max_gives_protocol`, `eom_without_terminator_over_max_gives_protocol` and
-`a_whole_eom_message_over_max_gives_protocol` in `tests/framing.rs`, which fail when a decoder lets
-a chunk or a message past the cap it was given through (they set a small cap; the 64 MiB value has
-no guard); `a_message_in_too_many_chunks_gives_protocol` there, which fails when a message in more
-than `MAX_CHUNKS` chunks is not refused; and `a_commit_comment_is_at_most_512_characters` in
+(64 MiB) or in more than `MAX_CHUNKS` chunks, a chunk size of more than ten digits, a reply whose
+errors gather more than 1 MiB of the device's text and a fixed cost per error and per entry, a
+commit comment over `MAX_COMMIT_COMMENT` characters, a confirm timeout outside 1 to 65535 minutes,
+port 0, and `Timeouts` with a ceiling outside one to ten minutes. Capped, and the text says
+so: the device's stderr at 4096 bytes a session, the login banner at 4096 bytes, and what it sends
+after the close at `DEFAULT_MAX_MESSAGE`. Among inputs with no length limit: the host and the
+username (checked for being empty and for control characters, the host for whitespace too), a set
+payload, a filter, a command and the raw `rpc` request. Guards, for the message size, the chunk
+count, the chunk size, the errors of one reply and the commit comment:
+`chunked_over_max_gives_protocol`, `eom_without_terminator_over_max_gives_protocol` and
+`a_whole_eom_message_over_max_gives_protocol` in `tests/framing.rs`, which fail when a decoder
+lets a chunk or a message past the cap it was given through (they set a small cap; the 64 MiB
+value has no guard);
+`a_message_in_too_many_chunks_gives_protocol` there, which fails when a message in more than
+`MAX_CHUNKS` chunks is not refused; `a_chunk_size_of_more_than_ten_digits_is_refused_at_once`
+there, which fails when a chunk size of eleven digits is not refused before its line feed;
+`the_text_the_errors_of_a_reply_gather_is_bounded` and `what_the_errors_of_a_reply_hold_is_bounded`
+in `tests/rpc_error.rs`, which fail when a reply whose errors reach the bound, by their text or by
+the fixed cost per error and per entry, is not refused as `Protocol`; and
+`a_commit_comment_is_at_most_512_characters` in
 `tests/junos.rs`, which fails when a comment over the limit is not refused, or is sent.
 
 **No input makes the crate panic.** `src/error.rs`, `src/framing.rs`, `src/rpc.rs` and
 `docs/API.md` state it, each for its part: malformed input, the de-framer and the parser. Guards,
 for single cases: `chunked_hostile_chunk_size_gives_protocol_not_panic`
 in `tests/framing.rs` and `malformed_xml_is_protocol_error` in `tests/rpc_error.rs`, which fail when
-a hostile chunk size or an unfinished reply panics or is accepted. There is no corpus and no
-random-input guard: the rule as a whole is read against the code.
+a hostile chunk size or an unfinished reply panics or is accepted. For the read filter,
+`a_second_pass_changes_nothing_on_generated_input` in `tests/redact.rs` runs four thousand inputs
+from a generator with a fixed seed through it, and fails when one panics, or when a second pass
+changes the output or `contains_secrets` finds a secret in it. There is no corpus, and the rule as
+a whole has no random-input guard: it is read against the code.
 
 ## Answers
 
 **An error names what failed.** `NetconfError` has three branches a consumer tells apart without
 parsing text, `Transport`, `Protocol` and `Device`, and variants of their own for a timeout, a
-refused request, the outcomes around a commit, a partial failure or a failed cleanup, and a failed
-close; §8 of `docs/API.md` gives each text. Guards, for the text: `every_branch_names_itself` in
+refused request, the outcomes around a commit, a partial failure or a failed cleanup, a failed
+close, and an error with what the device wrote on stderr around it; §8 of `docs/API.md` gives each
+text. Guards, for the text: `every_branch_names_itself` in
 `tests/error_text.rs`, which fails when the text of a `Protocol`, `Policy`, `Timeout`, `Transport`,
 `Device` or `ChangedSinceConfirmed` error does not begin with its prefix, and
-`the_detail_survives_the_prefix`, which fails when the detail of a `Protocol`, `Policy` or
-`Timeout` error is dropped from its text.
+`the_detail_survives_the_prefix`, which fails when the detail of a `Protocol` or `Policy` error,
+or the `op` of a `Timeout`, is dropped from its text.
 
 **No log event carries a secret the crate can recognize, and an error carries the device's
 content redacted like a reply.** No event carries configuration or diff content, or the text the

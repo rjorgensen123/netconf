@@ -480,9 +480,9 @@ fn check_custom_list(
 ///    `session-ttl`, whatever the activity, so no request is sent or answered after
 ///    it; in `RusshTransport`, a read after the device's EOF gives the close outcome
 ///    instead, and `close` still sends its EOF and disconnect when they go at once.
-///    The connection itself ends when the session is closed or dropped; a session
-///    that is held and left unused is ended by the SSH layer after `total` without
-///    traffic.
+///    The connection ends when `close` sends its disconnect; after a disconnect that
+///    could not be sent in time, for a session that is dropped, and for one held and
+///    left unused, the SSH layer ends it once `total` has passed without traffic.
 /// 2. **`total` — THIS session's TTL.** The consumer saying how long this particular
 ///    task may live. Many small tasks need very little; seconds are allowed. It must
 ///    fall within the ceiling.
@@ -520,7 +520,9 @@ pub struct Timeouts {
     pub per_commit: Option<Duration>,
     /// **This session's TTL.** The clock starts when the connection is opened, and
     /// once the deadline is reached the transport refuses further operations with
-    /// [`crate::NetconfError::Timeout`] with `op` `"session-ttl"` — regardless of activity.
+    /// [`crate::NetconfError::Timeout`] with `op` `"session-ttl"` — regardless of activity;
+    /// in `RusshTransport`, a read after the device's EOF gives the close outcome
+    /// instead, and `close` still sends its EOF and disconnect when they go at once.
     /// Set per task: at least one second, and no more than
     /// [`Timeouts::max_total`].
     pub total: Duration,

@@ -52,7 +52,8 @@ let mut session = NetconfSession::<RusshTransport>::connect(&opts).await?;
 
 **The password must be a `krypto::SecretString`.** That is not a recommendation — the type system
 does not accept an ordinary string, so the password cannot end up in a log by accident. It is used
-for SSH password authentication and zeroized afterwards. SSH keys are not used.
+for SSH password authentication: one transient copy is made for the login and zeroized after use,
+and the SSH library holds its own while it logs in. SSH keys are not used.
 
 **The port** is 830, the NETCONF port, or 22, where the `netconf` subsystem usually answers as
 well. NETCONF runs as a subsystem on the SSH session. If the device refuses the subsystem, the error
@@ -82,7 +83,9 @@ There are **two levels, and both are yours to set:**
 | `per_commit` | each read and send of `commit` and `commit_confirmed`; `None` is `per_rpc` | `None` |
 
 The clock starts when you connect. When `total` runs out, the transport refuses with
-`Timeout { op: "session-ttl", .. }` regardless of activity — the next task gets a new session.
+`Timeout { op: "session-ttl", .. }` regardless of activity — the next task gets a new session. In
+`RusshTransport` a read after the device's end-of-file still gives the close outcome, and `close`
+still sends its end-of-file and disconnect when they go at once.
 Small tasks do not need long lives; a sequence with a commit-confirmed window needs more. The
 transport keeps these limits: `RusshTransport` bounds every send and read by them, never past the
 session's deadline.
@@ -107,7 +110,8 @@ ssh_policy: SshPolicy::LegacyJunos.without(&["ssh-dss"])?,
 
 Older devices require SSH algorithms that modern libraries have stopped offering. `LegacyJunos` is
 a **superset** of `Modern`: the modern algorithms are still negotiated first, and SHA-1 key
-exchange, `ssh-rsa`, `ssh-dss`, CBC ciphers and `hmac-sha1` are allowed in addition. No policy
+exchange, `ssh-rsa`, `ssh-dss`, CBC ciphers and `hmac-sha1` are allowed in addition, among others;
+[API](API.md#ssh-policy--always-per-device-never-global) has the full list. No policy
 offers 3DES. Every policy asks for strict key exchange against the Terrapin attack; it takes effect
 only where the device supports it.
 `Modern` offers the post-quantum hybrid key exchanges first, ML-KEM (RFC 10042) and sntrup761
@@ -133,7 +137,8 @@ The point is not to forbid the old algorithms — the range of equipment require
 that they must be **visible**, so nobody discovers five years from now that half the network
 negotiated something weak.
 
-If negotiation fails, `TransportError::Negotiation` carries **what the device offered**. Against
+If no algorithm is common, `TransportError::Negotiation` carries **what the device offered**; when
+the key exchange fails otherwise, `offered` is empty. Against
 an old box, "negotiation failed" is useless; "it offered these four algorithms" tells you at once
 that it needs `LegacyJunos`.
 
@@ -245,8 +250,8 @@ the `<rpc-reply>` from `command`. Parsing it is your job.
   they only filter or format what is shown. `show configuration <tree>` is gated like
   `get_configuration`.
 
-**What you read has the device's secrets redacted**, unless your policy says `allow_secrets()`. See
-[Redaction](#redaction).
+**What you read has the device's secrets redacted**, unless your policy says `allow_secrets()` or
+is `all_free`. See [Redaction](#redaction).
 
 ---
 
@@ -314,19 +319,22 @@ they made, by RPC name — `"lock"`, `"load-configuration"`, `"commit-configurat
 they return, so the device is not left locked with a candidate nobody approved. There are two
 exceptions, both on purpose:
 
-- **A request that got no answer** — a timeout, a broken connection. The session sends nothing
-  more, so no cleanup goes out; closing the session is what ends the lock.
+- **A request that got no answer** — a timeout, a broken connection, a call given up while it
+  waits. The session sends nothing more, so no cleanup goes out; closing the session is what ends
+  the lock.
 - **A commit comment that is refused.** `confirm_commit` keeps the lock and the loaded change, so
   you can call it again with another comment, or call `abort_change`.
 
 **Approval across a restart.** If the approval is stored and the commit happens in a new process,
-`PreparedChange::from_diff(stored_diff)` rebuilds the change from the stored diff. The fresh diff is
-then compared redacted, so it sees what the stored diff can show.
+`PreparedChange::from_diff(stored_diff)` rebuilds the change from the stored diff; the new session
+must lock and load first. The fresh diff is then filtered under the session's policy and compared
+with the stored one. Under a policy that lets secrets through nothing is filtered, so a stored
+`redacted_diff()` of a diff that carries secrets never equals it, and every attempt ends as drift.
 
 `prepared.diff` is what the policy let through; `prepared.redacted_diff()` is always redacted. They
-are the same string unless the policy has `allow_secrets()` — then the diff carries the device's
-secrets, netconf logs a `secrets_in_diff` warning (never the content), and `redacted_diff()` is the
-one to **show, log and store**.
+are the same string unless the policy has `allow_secrets()` or is `all_free` — then the diff
+carries the device's secrets, netconf logs a `secrets_in_diff` warning (never the content), and
+`redacted_diff()` is the one to **show, log and store**.
 
 ### Letting the device undo it
 
@@ -353,7 +361,9 @@ device rolls the confirmed commit back when its time runs out. A confirming comm
 also commit whatever someone else loaded in between. `session.confirmed_commit()` returns the
 record the session keeps of the confirmed commit, without asking the device: it is there until your
 own confirming `commit` has gone through, also after the device has rolled the commit back by
-itself, or it was confirmed in another way.
+itself, or it was confirmed in another way. While the session keeps that record, `commit_check` is
+refused as `NetconfError::Policy` before anything is sent: on Junos a commit check confirms a
+pending confirmed commit, and `commit` is the call that confirms it.
 
 ### The individual operations
 
@@ -472,9 +482,9 @@ Configuration from a device contains the device's own secrets: obfuscated passwo
 private keys. They end up in a diff, in a `show` printout, in your log — and from there in a
 log service and a backup.
 
-**netconf redacts them before they reach you.** Everything the session returns — replies, the
-diff, the device's hello, the device's text in an error — has each secret replaced by a marker that
-says what was there and how to read it:
+**netconf redacts them before they reach you.** The replies, the diff, the device's hello and the
+device's text in an error have each secret replaced by a marker that says what was there and how
+to read it:
 
 ```text
 encrypted-password [SENSITIVE: hidden by netconf — allow_secrets() on the policy shows it]; ## SECRET-DATA
@@ -587,6 +597,7 @@ an `event` field:
 | `ssh_session_failed` | the SSH connection broke under an established session — with why |
 | `ssh_host_key_probe`, `ssh_host_key_enrollment`, `ssh_host_key_observed`, `ssh_host_key_probe_failed` | `observe_host_key`; `ssh_host_key_probe` only for a probe that goes on the wire |
 | `netconf_subsystem_stderr` | the device wrote on the subsystem's stderr — how much, never what |
+| `ssh_empty_data` | the device sent an empty SSH data message: skipped, not read as a close; once per transport |
 | `secrets_in_diff` | a diff carries secrets because the policy lets them through — never the content |
 
 A password is never logged. A host or username with a control character is refused before it is
@@ -601,7 +612,7 @@ tested.
 
 ```rust
 use netconf::mock::MockTransport;
-use netconf::{ConfigPolicy, NetconfSession};
+use netconf::{Access, ConfigPolicy, NetconfSession, Scope};
 
 let (transport, sent) = MockTransport::recording(vec![
     // The device's hello, split in two: the session puts the pieces together.
@@ -616,7 +627,8 @@ let (transport, sent) = MockTransport::recording(vec![
 let mut session = NetconfSession::establish(transport, true).await?;
 assert_eq!(session.session_id(), Some(4711));
 
-session.set_policy(ConfigPolicy::with_default_floor());
+// A lock is a change, so the policy needs a change grant.
+session.set_policy(ConfigPolicy::with_default_floor().grant(Scope::LogicalUnits, Access::Rw));
 session.lock().await?;
 
 // What the client sent: its hello, then the lock.
@@ -653,7 +665,8 @@ verify that the framing is handled.
 
 ### A request that got no answer
 
-A timeout or a broken connection leaves a request without an answer, and the answer may still come.
+A timeout, a broken connection or a call given up while it waits leaves a request without an
+answer, and the answer may still come.
 The session sends one request at a time, so it sends nothing more after that: a new request would
 read the late answer as its own. Every call is refused with a `Protocol` error that says which
 request is unanswered, and `session.unanswered()` says the same.
@@ -663,25 +676,30 @@ session, check that the device answers (`check_device`, above), and read what it
 session.
 
 ```rust
-# use netconf::{ConnectOptions, NetconfError, NetconfSession, NetconfTransport};
-# async fn ex<T: NetconfTransport>(mut session: NetconfSession<T>, opts: &ConnectOptions,
-#     policy: netconf::ConfigPolicy) -> Result<(), NetconfError> {
-if let Err(NetconfError::CommitUnanswered(why)) = session.commit(Some("change 4711")).await {
-    // Which request, on which session, and what happened instead of an answer.
-    let unanswered = session.unanswered();
-    // Close it: the device lets go of the lock, and what it still sends comes back here.
-    let closed = session.close().await;
+use netconf::{ConnectOptions, NetconfError, NetconfSession, NetconfTransport};
 
-    // On a new session, read what the device holds.
-    let mut session = NetconfSession::<T>::connect(opts).await?;
-    session.set_policy(policy);
-    let history = session.commit_history().await?;
-    let took_effect = history
-        .first()
-        .is_some_and(|c| c.log() == Some("change 4711"));
-#   let _ = (why, unanswered, closed, took_effect);
+async fn ex<T: NetconfTransport>(
+    mut session: NetconfSession<T>,
+    opts: &ConnectOptions,
+    policy: netconf::ConfigPolicy,
+) -> Result<(), NetconfError> {
+    if let Err(NetconfError::CommitUnanswered(why)) = session.commit(Some("change 4711")).await {
+        // Which request, on which session, and what happened instead of an answer.
+        let unanswered = session.unanswered();
+        // Close it: the device lets go of the lock, and what it still sends comes back here.
+        let closed = session.close().await;
+
+        // On a new session, read what the device holds.
+        let mut session = NetconfSession::<T>::connect(opts).await?;
+        session.set_policy(policy);
+        let history = session.commit_history().await?;
+        let took_effect = history
+            .first()
+            .is_some_and(|c| c.log() == Some("change 4711"));
+        let _ = (why, unanswered, closed, took_effect);
+    }
+    Ok(())
 }
-# Ok(()) }
 ```
 
 `commit_history()` gives the device's commits as data, the newest first — who committed, through
@@ -694,7 +712,7 @@ minutes, so put the slack you want for a slow device into `per_commit`.
 | `TransportError` | Means |
 |---|---|
 | `HostKey` | the device's key is not the one you pinned, or its key or signature was refused; `observed` is the key it presented, when netconf got to see it |
-| `Negotiation` | no common SSH algorithms; `offered` is what the device offered |
+| `Negotiation` | no common SSH algorithms, or another key exchange failure; `offered` is what the device offered, empty for the second |
 | `AuthRejected` | the login was refused; `remaining_methods` is what the device accepts, and `partial_success` says the password was accepted but more is required |
 | `SubsystemUnavailable` | logged in, but the device has no NETCONF over SSH |
 | `Closed` | the device ended the connection; `ssh` has what it said |

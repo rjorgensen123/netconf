@@ -213,7 +213,9 @@ pub enum TransportError {
         detail: String,
     },
     /// The device did not open the `netconf` subsystem (0.5.8): it answered the
-    /// request with a failure, or closed the channel before it answered.
+    /// request with a failure, or sent EOF or closed the channel before it answered.
+    /// A connection that ends before the answer, with neither first, is not this
+    /// error.
     ///
     /// The login itself went through, so the address, the host key and the
     /// credentials are all fine. What is missing is NETCONF over SSH on the device —
@@ -315,7 +317,8 @@ pub struct SshMessages {
     /// knows the shape of**; a secret written in a form it does not know passes.
     pub stderr: Option<String>,
     /// The banner the device showed before the login (RFC 4252 §5.4). Several
-    /// banners are joined by a line break.
+    /// banners are joined by a line break. At most 4096 bytes are kept, the line
+    /// breaks between banners counted, and the text says when it was cut.
     pub banner: Option<String>,
     /// The exit status the device sent for the `netconf` subsystem (RFC 4254
     /// §6.10).

@@ -1025,8 +1025,9 @@ fn classify_connect_err(e: russh::Error, observed: Option<String>) -> NetconfErr
 }
 
 impl RusshTransport {
-    /// The host key a consumer can pin, for enrollment. `None` until the handler has
-    /// seen it.
+    /// The host key the device presented: on a connected transport, the one that was
+    /// pinned and verified. The key to enrol comes from [`observe_host_key`]. `None`
+    /// until the handler has seen it.
     pub fn observed_host_key(&self) -> Option<String> {
         self.observed_host_key.clone()
     }
@@ -1998,8 +1999,8 @@ pub enum CheckStep {
     Netconf,
     /// The hello exchange: the NETCONF service answers.
     Hello,
-    /// One request and its reply — `<close-session/>`, answered with `<ok/>`: the
-    /// device handles a request.
+    /// One request and its reply — `<close-session/>`, answered without an error or
+    /// ended by the device without a word: the device handles a request.
     Request,
 }
 
@@ -2222,8 +2223,8 @@ impl std::fmt::Display for DeviceCheck {
 ///
 /// It takes what a connection takes, and does what one does: the TCP connection,
 /// the SSH handshake with the host key check, the login, the `netconf` subsystem,
-/// the hello exchange, and one request — `<close-session/>`, which the device
-/// answers with `<ok/>`. That is one connection, one login and one NETCONF session,
+/// the hello exchange, and one request — `<close-session/>`, done when the close
+/// ends without an error. That is one connection, one login and one NETCONF session,
 /// opened and closed: no configuration is read and no command is run, and no policy
 /// is needed. Lighter still is [`observe_host_key`], which stops before the login.
 ///

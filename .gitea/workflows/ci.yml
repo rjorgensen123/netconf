@@ -5,9 +5,9 @@
 #
 # No private registry and no token. Every dependency is on crates.io, krypto
 # included, and there are no path dependencies — so CI builds exactly what a
-# consumer builds, and verifies on every push that the published krypto is what
-# this crate compiles against. `.cargo/config.toml` names a registry for
-# publishing only; nothing in a build reads it.
+# consumer builds, and verifies on each push to main and each pull request that
+# the published krypto is what this crate compiles against. `.cargo/config.toml`
+# names a registry for publishing only; nothing in a build reads it.
 # The image is not pinned to a digest. It is the operating system the jobs run in;
 # the Rust they use is the one the crate asks for, installed in each job. A pinned
 # image would have to be moved by hand, and would pin nothing that matters here.
