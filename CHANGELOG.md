@@ -80,13 +80,15 @@ Every notable change to this crate is recorded here. The format follows
   `commit` leaves out, and the example for the mock transport in the guide. `describe()` says that
   `all_free` still filters the device's stderr, and that a whole logical system or tenant cannot be
   deleted under any list.
+- 2026-12-06 — The headings of 0.8.0-rc1, 0.8.0-rc2 and 0.8.0-rc3 carry the dates they were
+  released on: every release, a candidate too, has its own date, as every entry has.
 - 2026-12-06 — The documents say that the NTP authentication key is not regarded as sensitive, as
   a community is not. The filter is unchanged: it redacts the key where it is written as a key.
 - 2026-12-06 — `docs/API.md` is checked against the code both ways again, and corrected in twelve
   places, most of them sentences written for this version. The public surface is unchanged since
   0.8.0-rc3, so the contract still applies from there.
 
-## [0.8.0-rc3]
+## [0.8.0-rc3] — 2026-12-05
 
 ### Security
 
@@ -152,7 +154,7 @@ Every notable change to this crate is recorded here. The format follows
   brings ml-dsa into every build, which netconf does not call. The lockfile has russh 0.66.1 and
   zerocopy 0.8.66.
 
-## [0.8.0-rc2]
+## [0.8.0-rc2] — 2026-11-29
 
 ### Security
 
@@ -199,7 +201,7 @@ Every notable change to this crate is recorded here. The format follows
   for `netconf = "0.8.0-rc2"`. The lockfile has krypto 0.9.1. The entry of 2026-11-22 that names 0.8.0
   was written before this.
 
-## [0.8.0-rc1]
+## [0.8.0-rc1] — 2026-11-21
 
 ### Changed
 

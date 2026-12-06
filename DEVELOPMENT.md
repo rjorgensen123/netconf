@@ -219,7 +219,8 @@ the sources: the `deny` job in CI.
 - Every change has an entry in `CHANGELOG.md`, in the same commit: a bullet that begins with its
   date, under the heading of the version being built, and it says in a few lines what changed for
   the one who uses netconf. A change that breaks an existing use is marked **Breaking**. The
-  heading gets its date at the release. Older entries have other forms.
+  heading gets its date at the release, a release candidate's too, and the final release says
+  which candidates it takes in. Older entries have other forms.
 - An entry that is written is not rewritten. When a later change overtakes it, the new entry says
   so and refers back.
 - An entry refers to nothing outside netconf: no case or issue numbers and no other systems.
