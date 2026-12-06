@@ -453,6 +453,11 @@ where Junos marks them `## SECRET-DATA` in text format, the net takes their valu
 > or the list. A community named `secret` or `token` is then shown with what follows it; anything
 > else is read as before.
 
+> **The NTP authentication key is not sensitive either.** It is of the same kind as a community.
+> It stands in the table above because it is written with `authentication-key`, and in the forms
+> of the keys that are secrets, and the filter redacts it with them. That it is shown somewhere
+> is not a fault of the filter.
+
 > **A name of your own that is one of these statement names is not supported**, where the name
 > is a secret wherever it stands. A routing instance, policy, prefix list, group or user named
 > `secret` or `token`, say, is read as that statement in set format and in text on one line, and

@@ -246,6 +246,7 @@ read as XML writes it, so a secret written with character references is still fo
 | a line marked `SECRET-DATA`, a certificate on it included | hidden | what the equipment marks a secret is one |
 | certificates | shown | public, made to be shown |
 | SNMP and BGP communities | shown, unless hashed or marked | useful, and readable on the device by anyone who can read its configuration |
+| the NTP authentication key | not regarded as sensitive; hidden where it is written as a key | of the same kind as a community. It is written with the statement and in the forms of the keys that are secrets, and the filter hides it with them; that it is shown somewhere is no fault |
 | look-alikes: the password policy, a key chain's name, a host key | shown | they hold no secret |
 
 ### 7.2 How a secret is replaced, and when it is not

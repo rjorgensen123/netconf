@@ -43,7 +43,9 @@ The terms used below:
 
 **Not protected, and not treated as secret.** A certificate passes the read filter: it is made to
 be shown. No rule hides an SNMP community or a BGP community for being one: they are useful
-information, and anyone who can read the configuration on the device can read them there. The rest
+information, and anyone who can read the configuration on the device can read them there. The NTP
+authentication key is of the same kind and is not regarded as sensitive either; the filter hides it
+all the same where it is written as a key, with the keys that are secrets (SPEC-filter). The rest
 of the configuration comes back as the device wrote it, since netconf hides the device's secrets,
 not its configuration; reading the trees that carry the device's authentication secrets and key
 material takes a grant of its own. A diff comes whole, whatever the read grants, with the secrets
