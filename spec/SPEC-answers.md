@@ -1,5 +1,7 @@
 # SPEC-answers — failures, outcomes, bounds and logging
 
+**Spec version:** 0.1 (2026-12-06) · **Applies from:** netconf 0.8.0-rc4
+
 This document specifies what netconf tells the caller: the three kinds of failure and the refusals
 of its own, the outcomes told apart by what happened at the device, how the device's content travels
 with an answer, how input is validated and bounded, what the log carries, and which kinds of answer
@@ -210,7 +212,7 @@ failure, the kinds of refusal from the set-line parser, and the steps and verdic
 check may each gain a member in a later netconf. A caller that tells them apart keeps a general case
 for a kind it does not know.
 
-## References
+## 8. References
 
 Inside netconf:
 
@@ -221,3 +223,9 @@ Inside netconf:
 Outside netconf:
 
 - RFC 6241 — Network Configuration Protocol (NETCONF).
+
+## 9. Revision history
+
+| Spec version | Date | What changed |
+|---|---|---|
+| 0.1 | 2026-12-06 | First version |

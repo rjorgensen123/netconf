@@ -1,5 +1,7 @@
 # SPEC-session — the hello, requests and answers, and changing a configuration
 
+**Spec version:** 0.1 (2026-12-06) · **Applies from:** netconf 0.8.0-rc4
+
 This document specifies how a session with a device runs: the hello and the framing it settles,
 how requests are sent and answers read, what follows a request that got no answer, the operations
 built on the one generic request, the change made in two phases, the commit that must be
@@ -236,7 +238,7 @@ close that fails still hands over the warnings.
 as its answer. The connection is closed, and the late answer, when it comes on the way, is handed
 over with the failure of the close. Ending the session lets go of its lock on the device.
 
-## References
+## 9. References
 
 Inside netconf:
 
@@ -248,3 +250,9 @@ Outside netconf:
 
 - RFC 6241 — Network Configuration Protocol (NETCONF).
 - RFC 6242 — Using the NETCONF Protocol over Secure Shell (SSH).
+
+## 10. Revision history
+
+| Spec version | Date | What changed |
+|---|---|---|
+| 0.1 | 2026-12-06 | First version |

@@ -1,5 +1,7 @@
 # SPEC-netconf — what netconf is for, its principles and its structure
 
+**Spec version:** 0.1 (2026-12-06) · **Applies from:** netconf 0.8.0-rc4
+
 This document specifies what netconf is for and what it deliberately is not, the principles its
 design follows, its structure, the other documents of this specification, what a caller may rely
 on as the contract, and the vocabulary the documents share.
@@ -251,7 +253,7 @@ not know.
 - **A way out** is one of the three deliberate choices that let something past the filter: the raw
   request, a policy on a floor of the caller's own, and the open policy.
 
-## References
+## 8. References
 
 Inside netconf:
 
@@ -265,3 +267,9 @@ Outside netconf:
 
 - RFC 6241 — Network Configuration Protocol (NETCONF).
 - RFC 6242 — Using the NETCONF Protocol over Secure Shell (SSH).
+
+## 9. Revision history
+
+| Spec version | Date | What changed |
+|---|---|---|
+| 0.1 | 2026-12-06 | First version |

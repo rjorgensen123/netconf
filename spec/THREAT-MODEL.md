@@ -1,5 +1,7 @@
 # THREAT-MODEL — what netconf protects, against whom, and what is the caller's
 
+**Spec version:** 0.1 (2026-12-06) · **Applies from:** netconf 0.8.0-rc4
+
 This document specifies the threat model of netconf: what netconf is for this purpose, what it
 protects, who is on the other side, what it promises against each of them, what it leaves to the
 caller, what the promises assume, and the limits that are known.
@@ -257,7 +259,7 @@ netconf gives the mechanism and reports; these are left to the caller on purpose
 - The SSH layer needs the password as plain text for the login: netconf makes one copy and wipes it
   after use, and the SSH library keeps its own copy while it logs in, outside netconf's control.
 
-## References
+## 8. References
 
 Inside netconf:
 
@@ -271,3 +273,9 @@ Outside netconf:
 
 - RFC 6241 — Network Configuration Protocol (NETCONF).
 - RFC 6242 — Using the NETCONF Protocol over Secure Shell (SSH).
+
+## 9. Revision history
+
+| Spec version | Date | What changed |
+|---|---|---|
+| 0.1 | 2026-12-06 | First version |

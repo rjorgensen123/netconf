@@ -27,6 +27,8 @@ take one part.
 | [SPEC-transport](SPEC-transport.md) | the transport boundary, SSH, the host key, the login, the algorithm policy and time |
 | [SPEC-answers](SPEC-answers.md) | the kinds of failure, the outcomes at the device, the device's content, bounds and logging |
 
+The documents are still being worked through.
+
 ## How the documents fit together
 
 SPEC-netconf is the top: every other document works out one of its principles for one part.
@@ -45,6 +47,8 @@ what the code does, the API reference describes the code and the specification g
 
 ## Conventions
 
+- **Versions.** A document's *spec version* is its own and changes with the design. It is not the
+  version of netconf. **Applies from** names the first version of netconf a document describes.
 - **The caller** is the program that uses netconf; **the device** is the equipment a session talks
   to. The other shared terms are defined in SPEC-netconf.
 - A document names nothing from the code but the texts a caller reads, such as the marker the read

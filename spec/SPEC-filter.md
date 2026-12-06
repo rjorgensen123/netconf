@@ -1,5 +1,7 @@
 # SPEC-filter — the policy and the read filter
 
+**Spec version:** 0.1 (2026-12-06) · **Applies from:** netconf 0.8.0-rc4
+
 This document specifies the two filters netconf carries: the policy, which decides what may be
 changed, which configuration may be read and which commands may run, and the read filter, which
 takes the device's secrets out of what comes back. It covers the terms, why the filter exists and
@@ -291,7 +293,7 @@ the text after it is not. Inside a device's error, a secret the filter knows onl
 its element is not hidden. A password in a URL that holds a semicolon, a comma or a single quote is
 not hidden.
 
-## References
+## 9. References
 
 Inside netconf:
 
@@ -301,3 +303,9 @@ Inside netconf:
 Outside netconf:
 
 - RFC 6241 — Network Configuration Protocol (NETCONF)
+
+## 10. Revision history
+
+| Spec version | Date | What changed |
+|---|---|---|
+| 0.1 | 2026-12-06 | First version |

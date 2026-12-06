@@ -1,5 +1,7 @@
 # SPEC-transport — the transport, SSH, the host key, login and time
 
+**Spec version:** 0.1 (2026-12-06) · **Applies from:** netconf 0.8.0-rc4
+
 This document specifies the transport beneath the NETCONF session: the boundary between the
 protocol and the bytes on the wire, NETCONF over SSH, how netconf knows which device answers, the
 login, the SSH algorithm policy, how time is kept, and what else the device says over SSH.
@@ -247,7 +249,7 @@ and why what the transport keeps of it is wiped. **In two cases the text reaches
 dropped without being closed, and a device check whose own limit runs out while it closes the
 transport, after the device ended the session without answering the request to close it.
 
-## References
+## 9. References
 
 Inside netconf:
 
@@ -260,3 +262,9 @@ Outside netconf:
 - RFC 4253 — The Secure Shell (SSH) Transport Layer Protocol
 - RFC 4254 — The Secure Shell (SSH) Connection Protocol
 - RFC 6242 — Using the NETCONF Protocol over Secure Shell (SSH)
+
+## 10. Revision history
+
+| Spec version | Date | What changed |
+|---|---|---|
+| 0.1 | 2026-12-06 | First version |

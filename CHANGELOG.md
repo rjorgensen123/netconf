@@ -80,6 +80,8 @@ Every notable change to this crate is recorded here. The format follows
   `commit` leaves out, and the example for the mock transport in the guide. `describe()` says that
   `all_free` still filters the device's stderr, and that a whole logical system or tenant cannot be
   deleted under any list.
+- 2026-12-06 — Each document of the specification carries its spec version, its date and the
+  version of netconf it applies from, and ends with a revision history.
 - 2026-12-06 — The headings of 0.8.0-rc1, 0.8.0-rc2 and 0.8.0-rc3 carry the dates they were
   released on: every release, a candidate too, has its own date, as every entry has.
 - 2026-12-06 — The documents say that the NTP authentication key is not regarded as sensitive, as
