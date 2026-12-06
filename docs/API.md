@@ -207,13 +207,12 @@ transport's. `close()` reports a `Timeout` like any request, in `CloseFailed`.
   under the same bound and the same validation, with the same tags (§9). When `connect`
   or `observe_host_key` gives up — the bound running out, or any other failure — the TCP
   connection is closed at once, and the device sees it end.
-- **Commit RPCs have their own budget**: `per_commit` takes the place of `per_rpc` for
-  `commit` and `commit_confirmed` — and so for the commit inside `confirm_commit` — because a
-  commit on a device can take far longer than an ordinary RPC. `commit_check` commits nothing and
-  stays on `per_rpc`, as does every other request. `None` (the default) runs commits under
-  `per_rpc`. A commit that outlasts its budget is `CommitUnanswered(Timeout { op: "rpc-recv" })`
-  (§4), whichever budget it ran under — from `confirm_commit` too, since no cleanup goes out
-  after it (§5).
+- **Commit RPCs have their own budget**: `per_commit` takes the place of `per_rpc` for `commit`
+  and `commit_confirmed` — and so for the commit inside `confirm_commit` — because a commit on a
+  device can take far longer than an ordinary RPC. `commit_check` stays on `per_rpc`, as does
+  every other request. `None` (the default) runs commits under `per_rpc`. A commit that outlasts
+  its budget is `CommitUnanswered(Timeout { op: "rpc-recv" })` (§4), whichever budget it ran
+  under — from `confirm_commit` too, since no cleanup goes out after it (§5).
 - The consequence you MUST design for: a session has a deadline. Handle
   `Timeout { op: "session-ttl" }` deliberately (typically: a new connection for the next task). The
   values are parameters and will be calibrated with operational experience.
@@ -341,9 +340,10 @@ convention: each call replaces the policy, nothing enforces a single call. Every
 helper (§4, §5) passes it before anything goes on the wire: without a bound policy
 nothing is permitted — no read, no `show`, no command, no change — exactly as under
 `ConfigPolicy::all_deny()`, and a policy that can change nothing (`read_only`, `all_free(Ro)`,
-rules without a change grant) refuses `load_configuration`, `commit`, `commit_confirmed`, `lock`,
-`unlock`, `discard_changes` and `rollback` — the candidate is shared, so a lock shuts others out
-of it and a discard, or `rollback(0)`, throws away what they had in it. A `rollback` to a previous
+rules without a change grant) refuses `load_configuration`, `commit`, `commit_confirmed`,
+`commit_check`, `lock`, `unlock`, `discard_changes` and `rollback` — the candidate is shared, so a
+lock shuts others out of it and a discard, or `rollback(0)`, throws away what they had in it, and on
+Junos a commit check confirms a pending confirmed commit (§4). A `rollback` to a previous
 configuration loads one whole and so needs `all_free(Rwd)` like a `Text` load. The refusals are `NetconfError::Policy`: `no policy
 bound to the session — nothing is permitted, as under ConfigPolicy::all_deny() …`, `all-deny:
 nothing is permitted …`, `the policy bound to this session permits no change …`.
@@ -484,16 +484,24 @@ things the NETCONF layer does not know — first and foremost which host key SSH
 The session sends **one request at a time, and none on top of one that got no answer**. The next
 message from the device is then the answer to the request just sent. A request that ends in
 anything but the device's answer — a timeout, a connection that fails or ends, a framing violation,
-a reply with another `message-id`, a reply that cannot be read — breaks that: its answer may still
-come, and a request sent now would read it as its own. Junos leaves `message-id` out of some
-replies, so nothing would tell. An `<rpc-error>` is the device's answer, and changes nothing.
+a reply with another `message-id`, a reply that cannot be read, a call given up before its answer
+came — breaks that: its answer may still come, and a request sent now would read it as its own.
+Junos leaves `message-id` out of some replies, so nothing would tell. An `<rpc-error>` is the
+device's answer, and changes nothing.
 
 - The failure comes back as it is: `Timeout`, `Transport`, `Protocol`, and `CommitUnanswered` for a
   commit. A `Timeout` names the request at the end of its `during` (§8).
+- A call whose future is dropped while it waits — a `tokio::time::timeout` around it that runs
+  out, a `select!` that takes another branch — is given up before its answer came, and nothing
+  comes back from it (0.8.0). The session records a request as unanswered just before it goes out,
+  and clears the record only when its answer has been read, so the record of a call given up
+  stays. In a call that sends several requests, the one on its way is the one recorded, and
+  nothing the call would have sent after it goes out, a cleanup included.
 - `unanswered()` then says which request it was: `request <message-id> (<element>) on session
   <session-id> to <username>@<host>:<port>: <what happened>` — the session part as far as it is
   known — where what happened is `it got no answer within its time limit`, `the connection failed
-  or ended before its answer`, or `what came back could not be read as its answer`.
+  or ended before its answer`, `what came back could not be read as its answer`, or `the call was
+  given up before its answer came`.
 - Data the device sends that no request asked for is held to the same rule, as far as the session
   sees it when the next request is about to go out. With every request answered, nothing is due
   from it; data the session has already read from the transport, together with the hello or an
@@ -620,7 +628,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
  pub async fn unlock(&mut self) -> Result<String, NetconfError>; // the <rpc-reply>
  pub async fn load_configuration(&mut self, payload: &str, action: LoadAction, format: Format)
  -> Result<String, NetconfError>; // the <rpc-reply>; Set/Text escaped; Xml passed through verbatim
- pub async fn commit_check(&mut self) -> Result<String, NetconfError>; // the <rpc-reply>, secrets redacted
+ pub async fn commit_check(&mut self) -> Result<String, NetconfError>; // the <rpc-reply>, secrets redacted; a change; refused while the record of a confirmed commit is kept
  pub async fn commit(&mut self, comment: Option<&str>) -> Result<String, NetconfError>; // the <rpc-reply>; no readable answer → CommitUnanswered; confirming a confirmed commit: checks the device first
  pub async fn commit_confirmed(&mut self, minutes: u32, comment: Option<&str>)
  -> Result<String, NetconfError>; // the <rpc-reply>; no readable answer → CommitUnanswered; records the device's last commit
@@ -649,8 +657,8 @@ answers comes back. Warnings in a reply that succeeds are in `take_warnings()`. 
 **Every helper passes the session's policy first**, `confirmed_commit` excepted: it sends nothing
 and passes none. See `set_policy` in §2: no
 policy or `all_deny` refuses all the others before anything is sent; `load_configuration`,
-`prepare_change`, `commit`, `commit_confirmed`, `lock`, `unlock`, `discard_changes` and `rollback`
-also need a policy that permits a change, and
+`prepare_change`, `commit`, `commit_confirmed`, `commit_check`, `lock`, `unlock`, `discard_changes`
+and `rollback` also need a policy that permits a change, and
 `rollback(n > 0)` needs `all_free(Rwd)`: `rollback <n> loads a previous configuration whole, which
 the policy cannot check; like a Text or Xml load it requires the deliberate
 ConfigPolicy::all_free(Rwd)`.
@@ -688,7 +696,16 @@ or the candidate holds changes, the commit is **withheld** as `ChangedSinceConfi
 device rolls the confirmed commit back by itself when its timeout runs out — a confirming commit
 would otherwise also commit whatever someone else loaded in between. Unchanged, it confirms and
 the record is cleared. The record is the session's: a confirming commit on another session makes
-no check. `confirmed_commit()` reads it, as the policy lets it through, and asks the device
+no check. **A commit check confirms it as well**, as Juniper documents: the CLI reference for
+`commit` says «To confirm a commit, enter either a commit or commit check command», and the Junos
+XML protocol guide has `<check/>` inside `<commit-configuration>` among the requests that commit
+it permanently — the rollback is canceled and the candidate is committed at once. So while the
+session keeps the record, `commit_check` is refused as `Policy` before anything is sent (0.8.0):
+`commit_check: this session keeps the record of a confirmed commit it made, and on Junos a commit
+check confirms a pending confirmed commit — commit() is the call that confirms it, with its check
+that the device has not changed (denied, fail-closed)`. The refusal stands as long as the record
+does. A commit check from another session, or sent with the raw `rpc`, is not stopped by it.
+`confirmed_commit()` reads the record, as the policy lets it through, and asks the device
 nothing: it is `None` when the session kept no record, or once its own `commit` that confirms it
 has gone through, and still `Some` after the device has rolled the confirmed commit back by
 itself, or it was confirmed in another way. If the record cannot be read after
@@ -719,7 +736,7 @@ What each helper sends. *Escaped* means `&`, `<` and `>` become entities — not
 | `load_configuration`, `Set` | `<load-configuration action="set" format="text"><configuration-set>` payload without its `#` comments, escaped — `format="text"`, and **the `LoadAction` is not used**; when a line renames or copies, first `<get-configuration database="candidate" format="set"/>` |
 | `load_configuration`, `Text` | `<load-configuration action="<action>" format="text"><configuration-text>` payload, escaped |
 | `load_configuration`, `Xml` | `<load-configuration action="<action>"><configuration>` payload **verbatim** — the caller owns its well-formedness |
-| `commit_check` | `<commit-configuration><check/></commit-configuration>` |
+| `commit_check` | `<commit-configuration><check/></commit-configuration>` — nothing is sent while the session keeps the record of a confirmed commit (above) |
 | `commit` | `<commit-configuration/>`, or with `<log>` comment, escaped — a comment that is not one line of printable ASCII and a tab, or is longer than `MAX_COMMIT_COMMENT`, is refused and nothing is sent (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it. When the session keeps the record of a confirmed commit: first `<get-commit-information/>`, then the compare RPC, then the commit; when the last commit is another, no commit, and the compare RPC against rollback N when the confirmed commit is still in the history |
 | `commit_confirmed` | `<commit-configuration><confirmed/><confirm-timeout>` minutes, then the optional `<log>` comment, escaped — minutes outside 1 to 65535, and a comment that breaks the rule `commit` holds it to, are refused, and then nothing is sent and the commit history is not read (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it; `<get-commit-information/>` before the commit, and again after it |
 | `rollback` | `<load-configuration rollback="n"/>` |

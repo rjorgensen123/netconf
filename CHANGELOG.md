@@ -9,6 +9,16 @@ Every notable change to this crate is recorded here. The format follows
 
 ## [0.8.0-rc4]
 
+### Security
+
+- 2026-12-06 — **Breaking for some callers.** `commit_check` passed a policy that permits no change,
+  and on Junos a commit check confirms a pending confirmed commit. It is a change now, as `lock` and
+  `discard_changes` are, and it is refused while the session keeps the record of its own confirmed
+  commit: `commit` is the call that confirms, with its check.
+- 2026-12-06 — A call given up while it waited for its answer (a timeout around it, a `select!` that
+  took another branch) left no record, and the next request went out on top of it. The request is
+  recorded before it is sent, so every later call is refused, as after any request without an answer.
+
 ### Changed
 
 - 2026-12-06 — The version is 0.8.0-rc4, a fourth release candidate. The contract in `docs/API.md`

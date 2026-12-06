@@ -44,7 +44,9 @@ pub struct NetconfSession<T: NetconfTransport> {
     pub(crate) confirmed: Option<crate::junos::ConfirmedCommit>,
     /// The request this session sent and got no answer to that it could read, or
     /// data the device sent unasked, if there is either (0.7.0). While it stands,
-    /// nothing more is sent: see [`unanswered`](Self::unanswered).
+    /// nothing more is sent: see [`unanswered`](Self::unanswered). A request is
+    /// recorded before it is sent, and the record cleared once its answer has been
+    /// read (0.8.0).
     unanswered: Option<Unanswered>,
     /// Whether this session holds the lock on the candidate (0.7.0): set by
     /// [`lock`](Self::lock), cleared by [`unlock`](Self::unlock). The cleanup after
@@ -131,8 +133,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// the recommended setup, and needs nothing from the session. When this is on,
     /// [`commit`](Self::commit) and [`commit_confirmed`](Self::commit_confirmed)
     /// carry it — and so does [`confirm_commit`](Self::confirm_commit), which
-    /// commits through `commit`. [`commit_check`](Self::commit_check) commits
-    /// nothing and is sent as before.
+    /// commits through `commit`. [`commit_check`](Self::commit_check) is sent
+    /// without it.
     pub fn set_synchronize_commits(&mut self, on: bool) {
         self.synchronize_commits = on;
     }
@@ -442,11 +444,17 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// the next message from the device is the answer to the request just sent. A
     /// request that ends in anything but the device's answer — a timeout, a broken
     /// connection, a framing violation, a reply that is not this request's or cannot
-    /// be read — leaves that broken: its answer may still come, and a request sent
-    /// now would read it as its own. Junos leaves `message-id` out of some replies,
-    /// so nothing would tell. The request is therefore recorded as unanswered, and
-    /// every request after it is refused before anything is sent. An `<rpc-error>`
-    /// is the device's answer, and leaves the session as it was.
+    /// be read, a call given up before its answer came — leaves that broken: its
+    /// answer may still come, and a request sent now would read it as its own. Junos
+    /// leaves `message-id` out of some replies, so nothing would tell. The request is
+    /// therefore recorded as unanswered, and every request after it is refused before
+    /// anything is sent. An `<rpc-error>` is the device's answer, and leaves the
+    /// session as it was.
+    ///
+    /// The record is made before the request is sent, and cleared once its answer
+    /// has been read (0.8.0). A call whose future is dropped while it waits — a
+    /// timeout around it, a `select!` that takes another branch — leaves the record
+    /// standing, with a reason of its own.
     async fn exchange(&mut self, inner: &str, budget: ReplyBudget) -> Result<String, NetconfError> {
         if let Some(refusal) = self.out_of_step() {
             return Err(refusal);
@@ -474,14 +482,24 @@ impl<T: NetconfTransport> NetconfSession<T> {
         }
         self.transport.reply_budget(budget);
         self.msg_id += 1;
+        let operation = operation_of(inner);
+        // Recorded before it is sent (0.8.0): a call whose future is dropped while it
+        // waits never comes back here, and its record stands.
+        self.unanswered = Some(Unanswered::Request {
+            message_id: self.msg_id,
+            operation: operation.clone(),
+            why: "the call was given up before its answer came",
+        });
         let mut answer = self.send_and_read(inner).await;
         let why = match &answer {
-            Ok(_) | Err(NetconfError::Device(_)) => return answer,
+            Ok(_) | Err(NetconfError::Device(_)) => {
+                self.unanswered = None;
+                return answer;
+            }
             Err(NetconfError::Timeout { .. }) => "it got no answer within its time limit",
             Err(NetconfError::Transport(_)) => "the connection failed or ended before its answer",
             Err(_) => "what came back could not be read as its answer",
         };
-        let operation = operation_of(inner);
         // A timeout names the request it cut off (0.7.0), as the record below does:
         // after what the transport said was going on, or alone when it said nothing.
         if let Err(NetconfError::Timeout { during, .. }) = &mut answer {
@@ -792,12 +810,13 @@ pub struct SessionEnd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Action {
     /// A read, or a step that changes nothing on the device or in its candidate:
-    /// a configuration read, a command, commit check, compare.
+    /// a configuration read, a command, compare.
     Read,
     /// A step that changes the device or its candidate: load, commit, commit
     /// confirmed, rollback — and lock, unlock and discard (0.7.0; they passed as
     /// reads), since the candidate is shared: a lock shuts others out of it, and a
-    /// discard throws away what they had in it.
+    /// discard throws away what they had in it. Commit check too (0.8.0): on Junos
+    /// it confirms a pending confirmed commit.
     Change,
 }
 

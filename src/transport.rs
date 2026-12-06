@@ -117,7 +117,7 @@ mod sealed {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum ReplyBudget {
         /// `Timeouts::per_rpc`: the hello, `close-session` and every RPC that is not
-        /// a commit — `commit_check` included, since it commits nothing.
+        /// a commit — `commit_check` included.
         PerRpc,
         /// `Timeouts::per_commit`, or `per_rpc` when that is `None`: `commit` and
         /// `commit_confirmed`, and so the commit inside `confirm_commit`.
@@ -508,8 +508,8 @@ pub struct Timeouts {
     pub per_rpc: Duration,
     /// **The budget for commit RPCs** (0.5.7). It takes the place of
     /// [`Timeouts::per_rpc`] for `commit` and `commit_confirmed` — and so for the
-    /// commit inside `confirm_commit`. `commit_check` commits nothing and stays on
-    /// `per_rpc`. A commit on a device can take far longer than an ordinary RPC.
+    /// commit inside `confirm_commit`. `commit_check` stays on `per_rpc`. A commit
+    /// on a device can take far longer than an ordinary RPC.
     ///
     /// `None` means the same as `per_rpc`. When it is set it must be at least one
     /// second and no more than [`Timeouts::max_total`]; it need not fit inside

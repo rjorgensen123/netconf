@@ -383,7 +383,8 @@ own, `commit` shows you no diff, holds no lock and checks nothing against what y
 read `compare()` before you commit, as above.
 
 `lock`, `unlock`, `discard_changes` and `rollback(0)` are changes: they need a policy that permits
-a change, since the candidate is everyone's.
+a change, since the candidate is everyone's. So is `commit_check`: on Junos a commit check confirms
+a pending confirmed commit.
 
 - `compare()` returns the diff text alone, empty when there is no change.
 - `rollback(0)` discards the candidate's changes. `rollback(n)` for `n > 0` loads an older

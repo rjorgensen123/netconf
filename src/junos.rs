@@ -190,15 +190,34 @@ impl<T: NetconfTransport> NetconfSession<T> {
         self.rpc(&inner).await
     }
 
-    /// `commit check` — validate the candidate without committing it. It commits
-    /// nothing, so it waits under `per_rpc`, never `per_commit`.
+    /// `commit check` — have the device check the candidate. It waits under
+    /// `per_rpc`, never `per_commit`.
+    ///
+    /// **A commit check is a change** (0.8.0): Juniper documents that it confirms a
+    /// pending confirmed commit, which cancels the rollback and commits the
+    /// candidate at once. So a policy that permits no change refuses it before
+    /// anything is sent, as it refuses [`lock`](Self::lock). While the session keeps
+    /// the record of a confirmed commit it made — see
+    /// [`confirmed_commit`](Self::confirmed_commit) — it is refused as
+    /// [`Policy`](NetconfError::Policy) before anything is sent:
+    /// [`commit`](Self::commit) is the call that confirms it, with its check that the
+    /// device has not changed.
     ///
     /// Returns the device's `<rpc-reply>`, with its secrets redacted unless the
     /// policy lets them through — see [`rpc`](crate::NetconfSession::rpc) (0.5.13).
     /// Junos answers with `<commit-results>`, one `<routing-engine>` for each it
     /// checked on, and the reply is what the check found; it used to be dropped.
     pub async fn commit_check(&mut self) -> Result<String, NetconfError> {
-        self.permit(Action::Read)?;
+        self.permit(Action::Change)?;
+        if self.confirmed.is_some() {
+            return Err(NetconfError::Policy(
+                "commit_check: this session keeps the record of a confirmed commit it made, \
+                 and on Junos a commit check confirms a pending confirmed commit — commit() \
+                 is the call that confirms it, with its check that the device has not \
+                 changed (denied, fail-closed)"
+                    .into(),
+            ));
+        }
         self.rpc("<commit-configuration><check/></commit-configuration>")
             .await
     }

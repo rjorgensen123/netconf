@@ -656,6 +656,88 @@ async fn an_abort_whose_discard_gets_no_answer_sends_no_unlock() {
     assert!(!sent.contains("<unlock"), "{sent}");
 }
 
+/// A transport that hands out its pieces and then waits for ever, standing in for a
+/// device that has gone quiet. What the session sends is kept in `sent`.
+struct GoesQuiet {
+    inbound: std::collections::VecDeque<Vec<u8>>,
+    sent: SentLog,
+}
+
+#[async_trait::async_trait]
+impl netconf::NetconfTransport for GoesQuiet {
+    async fn connect(_: &netconf::ConnectOptions) -> Result<Self, NetconfError> {
+        unreachable!("built directly and handed to establish")
+    }
+    async fn send(&mut self, bytes: &[u8]) -> Result<(), NetconfError> {
+        self.sent.lock().unwrap().extend_from_slice(bytes);
+        Ok(())
+    }
+    async fn recv(&mut self) -> Result<bytes::Bytes, NetconfError> {
+        match self.inbound.pop_front() {
+            Some(piece) => Ok(piece.into()),
+            None => std::future::pending().await,
+        }
+    }
+    async fn close(self) -> Result<netconf::error::SshMessages, NetconfError> {
+        Ok(Default::default())
+    }
+}
+
+/// `call` polled once, as a runtime polls it before the caller gives it up.
+fn poll_once<F: std::future::Future>(call: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    call.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
+/// **An abort given up while its discard waits sends nothing when it is made again**
+/// (0.8.0). The discard's answer may still come, so the abort made again refuses the
+/// discard and the unlock before anything is sent.
+#[tokio::test]
+async fn an_abort_given_up_while_it_waits_sends_nothing_when_made_again() {
+    use std::task::Poll;
+    let body = "+  set interfaces ge-0/0/1 unit 1";
+    let sent = SentLog::default();
+    let t = GoesQuiet {
+        inbound: vec![hello(), ok_reply(), ok_reply(), diff_reply(body)].into(),
+        sent: std::sync::Arc::clone(&sent),
+    };
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    s.set_policy(deploy_policy());
+    s.prepare_change(PAYLOAD, Format::Set, LoadAction::Merge)
+        .await
+        .unwrap();
+
+    let mut abort = Box::pin(s.abort_change());
+    assert!(poll_once(abort.as_mut()).is_pending(), "the discard waits");
+    drop(abort);
+    let sent_before = sent.lock().unwrap().len();
+
+    let mut again = Box::pin(s.abort_change());
+    match poll_once(again.as_mut()) {
+        Poll::Ready(Err(NetconfError::CleanupFailed { error, cleanup })) => {
+            match *error {
+                NetconfError::Protocol { detail, .. } => assert!(
+                    detail.contains(
+                        "request 4 (<discard-changes>): the call was given up before its \
+                         answer came"
+                    ),
+                    "{detail}"
+                ),
+                other => panic!("expected the out-of-step refusal, got {other:?}"),
+            }
+            let steps: Vec<_> = cleanup.iter().map(|(step, _)| *step).collect();
+            assert_eq!(steps, ["unlock"]);
+        }
+        other => panic!("expected the discard and the unlock refused, got {other:?}"),
+    }
+    drop(again);
+    assert_eq!(
+        sent.lock().unwrap().len(),
+        sent_before,
+        "{}",
+        sent_str(&sent)
+    );
+}
+
 /// **The candidate is discarded only under the session's own lock** (0.7.0). It is
 /// shared by everyone on the device: without the lock, what is in it may be someone
 /// else's, so an abort and a confirm are refused and nothing is sent.

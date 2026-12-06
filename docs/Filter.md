@@ -183,7 +183,8 @@ a previous configuration whole, which the filter cannot read either, and has the
 `load_configuration`, `prepare_change`, `commit` and `commit_confirmed` are refused before anything
 is sent under a policy with no change grant — `read_only`, `all_free(Ro)`, or rules that permit no
 operation. So are `lock`, `unlock`, `discard_changes` and `rollback(0)`: the candidate is shared,
-so a lock shuts others out of it, and a discard throws away what they had in it.
+so a lock shuts others out of it, and a discard throws away what they had in it. So is
+`commit_check`: on Junos a commit check confirms a pending confirmed commit.
 
 **The filter reads what you load, not what a commit puts into operation.** `commit` takes the
 whole candidate, and what someone else left there goes with it. `prepare_change` and

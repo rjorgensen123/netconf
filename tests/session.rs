@@ -1363,6 +1363,76 @@ async fn after_a_timeout_the_session_sends_nothing_more() {
     }
 }
 
+/// A transport that hands out its pieces and then waits for ever, standing in for a
+/// device that has gone quiet. What the session sends is kept in `sent`.
+struct GoesQuiet {
+    inbound: std::collections::VecDeque<Vec<u8>>,
+    sent: netconf::mock::SentLog,
+}
+
+#[async_trait::async_trait]
+impl netconf::NetconfTransport for GoesQuiet {
+    async fn connect(_: &netconf::ConnectOptions) -> Result<Self, netconf::NetconfError> {
+        unreachable!("built directly and handed to establish")
+    }
+    async fn send(&mut self, bytes: &[u8]) -> Result<(), netconf::NetconfError> {
+        self.sent.lock().unwrap().extend_from_slice(bytes);
+        Ok(())
+    }
+    async fn recv(&mut self) -> Result<bytes::Bytes, netconf::NetconfError> {
+        match self.inbound.pop_front() {
+            Some(piece) => Ok(piece.into()),
+            None => std::future::pending().await,
+        }
+    }
+    async fn close(self) -> Result<netconf::error::SshMessages, netconf::NetconfError> {
+        Ok(Default::default())
+    }
+}
+
+/// `call` polled once, as a runtime polls it before the caller gives it up.
+fn poll_once<F: std::future::Future>(call: std::pin::Pin<&mut F>) -> std::task::Poll<F::Output> {
+    call.poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+}
+
+/// **A call given up while it waits leaves its request unanswered** (0.8.0). The
+/// caller drops the future — a timeout around it runs out, or a `select!` takes
+/// another branch — and the answer may still come. The next call is refused before
+/// anything is sent, and the refusal says the call was given up.
+#[tokio::test]
+async fn a_call_given_up_while_it_waits_leaves_its_request_unanswered() {
+    use netconf::NetconfError;
+    use std::task::Poll;
+    let sent = netconf::mock::SentLog::default();
+    let t = GoesQuiet {
+        inbound: vec![hello(false)].into(),
+        sent: std::sync::Arc::clone(&sent),
+    };
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+
+    let mut call = Box::pin(s.rpc("<get-configuration/>"));
+    assert!(poll_once(call.as_mut()).is_pending(), "the request waits");
+    drop(call);
+
+    let mut again = Box::pin(s.rpc("<get-configuration/>"));
+    match poll_once(again.as_mut()) {
+        Poll::Ready(Err(NetconfError::Protocol { detail, .. })) => {
+            assert!(detail.contains("out of step"), "{detail}");
+            assert!(
+                detail.contains(
+                    "request 1 (<get-configuration>): the call was given up before its \
+                     answer came"
+                ),
+                "{detail}"
+            );
+        }
+        other => panic!("expected the out-of-step refusal, got {other:?}"),
+    }
+    drop(again);
+    let sent = String::from_utf8_lossy(&sent.lock().unwrap()).into_owned();
+    assert_eq!(sent.matches("<rpc ").count(), 1, "{sent}");
+}
+
 /// **A timeout names the request it cut off** (0.7.0): the session puts the request's
 /// message-id and operation at the end of what the transport said was going on, or
 /// alone when it said nothing, and the limit stays the one the transport gave.

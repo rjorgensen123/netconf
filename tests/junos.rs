@@ -92,7 +92,8 @@ async fn commit_with_comment_includes_log() {
     assert!(sent.contains("<log>change ticket 4711</log>"));
 }
 
-/// `commit check` validates the candidate without committing it. The RPC form is
+/// `commit check` validates the candidate; with no confirmed commit pending it
+/// commits nothing. The RPC form is
 /// what makes that true — send the wrong element and the device happily commits,
 /// or validates nothing, and the caller is told neither.
 #[tokio::test]
@@ -538,6 +539,9 @@ async fn all_deny_refuses_every_helper() {
 /// `discard_changes` and `rollback(0)` are refused too. They passed as reads,
 /// though the candidate is shared: a lock shuts others out of it, and a discard
 /// throws away what they had in it.
+///
+/// **Nor does it check a commit** (0.8.0): `commit_check` is refused too, since on
+/// Junos a commit check confirms a pending confirmed commit.
 #[tokio::test]
 async fn a_policy_that_changes_nothing_commits_nothing() {
     for policy in [
@@ -557,6 +561,7 @@ async fn a_policy_that_changes_nothing_commits_nothing() {
                 "commit_confirmed",
                 s.commit_confirmed(5, None).await.map(|_| ()),
             ),
+            ("commit_check", s.commit_check().await.map(|_| ())),
             ("rollback 1", s.rollback(1).await.map(|_| ())),
             ("rollback 0", s.rollback(0).await.map(|_| ())),
             ("lock", s.lock().await.map(|_| ())),
@@ -1590,6 +1595,28 @@ async fn the_answer_to_a_commit_reaches_the_caller() {
 
     let confirmed = s.commit_confirmed(5, None).await.unwrap();
     assert!(confirmed.contains("<commit-success/>"), "{confirmed}");
+}
+
+/// **A commit check does not confirm the session's own confirmed commit** (0.8.0).
+/// On Junos a commit check confirms a pending confirmed commit. While the session
+/// keeps the record of its own, `commit` is the call that confirms it, with its
+/// check, and `commit_check` is refused before anything is sent.
+#[tokio::test]
+async fn a_commit_check_is_refused_while_the_session_keeps_a_confirmed_commit() {
+    let (mut s, log) = session(vec![info_before(), ok_reply_any(), info_a()]).await;
+    s.commit_confirmed(5, None).await.unwrap();
+    let sent_before = log.lock().unwrap().len();
+    match s.commit_check().await {
+        Err(NetconfError::Policy(reason)) => assert_eq!(
+            reason,
+            "commit_check: this session keeps the record of a confirmed commit it made, and \
+             on Junos a commit check confirms a pending confirmed commit — commit() is the \
+             call that confirms it, with its check that the device has not changed (denied, \
+             fail-closed)"
+        ),
+        other => panic!("expected a Policy refusal, got {other:?}"),
+    }
+    assert_eq!(log.lock().unwrap().len(), sent_before, "{}", sent_str(&log));
 }
 
 /// **The confirmed commit's record can be read** (0.5.13): what the session keeps
