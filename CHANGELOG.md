@@ -46,6 +46,11 @@ Every notable change to this crate is recorded here. The format follows
   lines, could hold a call for hours. Its time grows with the input now, and what it returns is
   unchanged. `docs/API.md` names one more known limit: a password in a URL that holds `;`, `,` or
   `'` is not redacted.
+- 2026-12-06 — **Breaking for some callers.** In chunked framing, what an error carries of a
+  message cut off (`partial`), and of a message past the size cap or data no request asked for
+  (`received`), was filtered with the chunk headers in it, so a secret value split by a chunk
+  boundary kept its tail. It is the content without the chunk framing now, filtered as a finished
+  reply is.
 - 2026-12-06 — The language tags and the signal name a device sends over SSH pass the filter, as
   the texts beside them do. `docs/API.md` names one more known limit of the secret filter: a secret
   known only by the name of its element is not hidden inside a device's error.

@@ -465,12 +465,14 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // taken from the transport first, without waiting (0.8.0).
         let arrived = self.transport.take_arrived(BeforeRequest);
         self.decoder.push(&arrived);
+        // The data goes with the error as its content, in chunked framing without the
+        // chunk framing (0.8.0), so the filter reads it as it reads a finished reply.
         if self.decoder.holds_data() {
             self.unanswered = Some(Unanswered::Unasked);
             return Err(NetconfError::protocol_with(
                 "the device sent data that no request asked for — the session is out of \
                  step, and sends nothing more",
-                bytes_as_text(self.decoder.buffered()),
+                bytes_as_text(&self.decoder.partial_content()),
             ));
         }
         // One call is one request (0.7.0). Text that is not one is not sent: the
@@ -852,7 +854,9 @@ fn operation_of(inner: &str) -> String {
 /// Read one complete message: pump the transport until the de-framer yields one.
 ///
 /// When the transport ends before a message is complete, or runs out of time, the
-/// incomplete message goes with the error (0.5.13).
+/// incomplete message goes with the error (0.5.13): in chunked framing its content,
+/// without the chunk framing, so the filter reads it as it reads a finished reply
+/// (0.8.0).
 async fn read_message<T: NetconfTransport>(
     transport: &mut T,
     decoder: &mut Decoder,
@@ -868,7 +872,7 @@ async fn read_message<T: NetconfTransport>(
         if chunk.is_empty() {
             return Err(NetconfError::Transport(TransportError::Closed {
                 detail: "peer closed before a complete message".into(),
-                partial: bytes_as_text(decoder.buffered()),
+                partial: bytes_as_text(&decoder.partial_content()),
                 ssh: Box::default(),
             }));
         }
@@ -877,10 +881,11 @@ async fn read_message<T: NetconfTransport>(
 }
 
 /// `e`, with the incomplete message in `decoder` put in it, when `e` is a timeout or
-/// an ended connection — the errors that can cut a message off. Every other error
-/// is returned as it is.
+/// an ended connection — the errors that can cut a message off. In chunked framing
+/// that is the message's content, without the chunk framing (0.8.0). Every other
+/// error is returned as it is.
 fn with_partial(e: NetconfError, decoder: &Decoder) -> NetconfError {
-    let held = || bytes_as_text(decoder.buffered());
+    let held = || bytes_as_text(&decoder.partial_content());
     match e {
         NetconfError::Timeout {
             op,

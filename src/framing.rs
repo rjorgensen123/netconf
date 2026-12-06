@@ -7,6 +7,8 @@
 //! being split across **arbitrary** TCP boundaries. It never panics on invalid
 //! input — a violation produces [`NetconfError::Protocol`].
 
+use std::borrow::Cow;
+
 use crate::error::NetconfError;
 use crate::wire::{bytes_as_text, printable, strict_u32};
 
@@ -95,6 +97,10 @@ struct ChunkWalk {
     ranges: Vec<(usize, usize)>,
     /// The chunks' total length.
     total: usize,
+    /// Where the data begins of the chunk whose header the walk has read whole and
+    /// whose data is not all here; `None` when the walk stopped anywhere else
+    /// (0.8.0). For the content of a message cut off — see [`chunked_content`].
+    unfinished: Option<usize>,
 }
 
 impl Decoder {
@@ -137,11 +143,22 @@ impl Decoder {
         self.buf.iter().any(|b| !b.is_ascii_whitespace())
     }
 
-    /// What is buffered and not yet a message: the incomplete message, when the
-    /// device stops part-way through one. A session puts it in the error it reports
-    /// (0.5.13).
+    /// What is buffered and not yet a message: the raw bytes, as the device sent
+    /// them.
     pub(crate) fn buffered(&self) -> &[u8] {
         &self.buf
+    }
+
+    /// What is buffered and not yet a message, as content (0.8.0): in end-of-message
+    /// framing as it stands, in chunked framing without the chunk framing — see
+    /// [`chunked_content`]. A session puts it in the error for a message the device
+    /// stops part-way through, and for data no request asked for, which can hold
+    /// whole messages. The filter then reads it as it reads a finished reply.
+    pub(crate) fn partial_content(&self) -> Cow<'_, [u8]> {
+        match self.mode {
+            Framing::Eom => Cow::Borrowed(&self.buf),
+            Framing::Chunked => Cow::Owned(chunked_content(&self.buf, self.max)),
+        }
     }
 
     /// Add received bytes. They may be any part of one or more messages.
@@ -222,9 +239,11 @@ impl Decoder {
                 self.consume(consumed);
                 Ok(Some(msg))
             }
+            // The message is not complete, so what goes with the error is its content
+            // without the chunk framing (0.8.0), as for a message cut off.
             None if self.buf.len() > self.max => Err(NetconfError::protocol_with(
                 format!("chunked message exceeds the maximum ({} B)", self.max),
-                bytes_as_text(&self.buf),
+                bytes_as_text(&chunked_content(&self.buf, self.max)),
             )),
             None => Ok(None),
         }
@@ -246,6 +265,7 @@ fn walk_chunks(
     walk: &mut ChunkWalk,
 ) -> Result<Option<usize>, NetconfError> {
     let mut i = walk.pos;
+    walk.unfinished = None;
 
     // RFC 6242 §4.2: characters between the end-of-chunks delimiter and the next
     // chunk header are discarded by the receiver. We used to require the very first
@@ -368,10 +388,58 @@ fn walk_chunks(
             // or the data is not all here yet. The header is read again next time.
             _ => {
                 walk.pos = header;
+                walk.unfinished = Some(i);
                 return Ok(None);
             }
         }
         // Continue the loop: the next chunk header, or end-of-chunks.
+    }
+}
+
+/// The content of the chunked messages in `buf`, without the chunk framing (0.8.0):
+/// the data of every chunk, joined in order, including what has come of a last chunk
+/// whose data is not all here. One line break stands between a whole message and
+/// what follows it. From where `buf` cannot be taken apart as chunks — a header cut
+/// off by its end, or one that is no chunk header — the rest follows as it stands.
+/// When that leaves nothing, `buf` is returned as it stands: it then holds no
+/// content, and an error still says that something had come.
+///
+/// It is what an error carries of a message cut off, or of data no request asked
+/// for. A chunk header is a line of its own wherever the device split the message,
+/// and the filter reads line by line. With the headers in it, a value split by a
+/// chunk boundary would lose only its head. Messages joined with nothing between
+/// them would put the last line of one and the first of the next on one line.
+fn chunked_content(buf: &[u8], max: usize) -> Vec<u8> {
+    let mut content = Vec::with_capacity(buf.len());
+    let mut from = 0;
+    loop {
+        let rest = &buf[from..];
+        let mut walk = ChunkWalk::default();
+        let outcome = walk_chunks(rest, max, &mut walk);
+        // The data of a chunk that has not all come, or what cannot be taken apart,
+        // from where the walk stopped; nothing after a whole message.
+        let tail = match outcome {
+            Ok(Some(_)) => &rest[..0],
+            Ok(None) | Err(_) => &rest[walk.unfinished.unwrap_or(walk.pos)..],
+        };
+        // After a whole message, what follows begins on a line of its own.
+        if from > 0 && (!walk.ranges.is_empty() || !tail.is_empty()) {
+            content.push(b'\n');
+        }
+        for &(start, end) in &walk.ranges {
+            content.extend_from_slice(&rest[start..end]);
+        }
+        content.extend_from_slice(tail);
+        match outcome {
+            // A whole message: what follows it is taken apart the same way.
+            Ok(Some(consumed)) => from += consumed,
+            Ok(None) | Err(_) => break,
+        }
+    }
+    if content.is_empty() {
+        buf.to_vec()
+    } else {
+        content
     }
 }
 

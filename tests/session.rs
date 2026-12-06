@@ -432,6 +432,155 @@ async fn an_incomplete_message_goes_with_a_timeout_and_a_close() {
     }
 }
 
+/// A chunked reply cut off after two chunks, as the device wrote them: `head`, then
+/// `tail` in a chunk whose header announces `more` bytes beyond it that never come.
+/// No end-of-chunks marker follows.
+fn two_chunks(head: &str, tail: &str, more: usize) -> Vec<Vec<u8>> {
+    vec![
+        format!("\n#{}\n{head}", head.len()).into_bytes(),
+        format!("\n#{}\n{tail}", tail.len() + more).into_bytes(),
+    ]
+}
+
+/// The part of a reply before a chunk boundary that splits an `authentication-key`
+/// value, and the part after it.
+const KEY_HEAD: &str =
+    "<rpc-reply message-id=\"1\"><configuration-text>\nsystem {\n    authentication-key \"$9$Abc";
+const KEY_TAIL: &str = "Def123\"; ## SECRET-DATA\n    host-name r1;\n";
+
+/// **What arrived of a chunked reply cut off by a close is filtered without its chunk
+/// headers** (0.8.0). A chunk header is a line of its own wherever the device split
+/// the message, and the filter reads line by line, so a value a chunk boundary split
+/// lost only its head to the filter.
+#[tokio::test]
+async fn a_chunked_reply_cut_off_by_a_close_is_filtered_without_its_chunk_headers() {
+    use netconf::{NetconfError, TransportError};
+    let mut pieces = vec![hello(true)];
+    pieces.extend(two_chunks(KEY_HEAD, KEY_TAIL, 0));
+    let mut s = NetconfSession::establish(MockTransport::new(pieces), true)
+        .await
+        .unwrap();
+    s.set_policy(netconf::ConfigPolicy::with_default_floor());
+    let e = s.rpc("<get-configuration/>").await.unwrap_err();
+    let (text, debug) = (e.to_string(), format!("{e:?}"));
+    let NetconfError::Transport(TransportError::Closed { partial, .. }) = e else {
+        panic!("expected Closed, got {text}");
+    };
+    for shown in [&partial, &text, &debug] {
+        assert!(!shown.contains("Def123"), "a secret leaked: {shown}");
+    }
+    assert!(
+        partial.contains(&format!("authentication-key {}", netconf::REDACTED)),
+        "{partial}"
+    );
+    assert!(!partial.contains("\n#"), "a chunk header: {partial}");
+}
+
+/// **What arrived of a chunked reply cut off by a timeout is filtered without its
+/// chunk headers** (0.8.0), as after a close: here a `set` line whose `secret` value
+/// a chunk boundary splits, in a chunk whose data had not all come.
+#[tokio::test]
+async fn a_chunked_reply_cut_off_by_a_timeout_is_filtered_without_its_chunk_headers() {
+    use netconf::NetconfError;
+    let head = "<rpc-reply message-id=\"1\"><configuration-set>\n\
+                set system radius-server 192.0.2.1 secret \"$9$Ab";
+    let tail = "cd7XyZ\"\nset system host-name r1\n";
+    let mut pieces = vec![hello(true)];
+    pieces.extend(two_chunks(head, tail, 64));
+    let t = StopsWith {
+        inbound: pieces.into(),
+        end: || NetconfError::Timeout {
+            op: "rpc-recv",
+            limit: std::time::Duration::ZERO,
+            during: String::new(),
+            partial: String::new(),
+            stderr: String::new(),
+        },
+    };
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    s.set_policy(netconf::ConfigPolicy::with_default_floor());
+    let e = s.rpc("<get-configuration/>").await.unwrap_err();
+    let (text, debug) = (e.to_string(), format!("{e:?}"));
+    let NetconfError::Timeout { partial, .. } = e else {
+        panic!("expected a Timeout, got {text}");
+    };
+    for shown in [&partial, &text, &debug] {
+        assert!(!shown.contains("cd7XyZ"), "a secret leaked: {shown}");
+    }
+    assert!(
+        partial.contains(&format!("secret {}", netconf::REDACTED)),
+        "{partial}"
+    );
+    assert!(!partial.contains("\n#"), "a chunk header: {partial}");
+}
+
+/// **Under `allow_secrets`, what arrived of a chunked reply is its content, joined**
+/// (0.8.0): the chunks' data without their headers, the data of the chunk that had
+/// not all come included, and the value a chunk boundary split whole.
+#[tokio::test]
+async fn a_chunked_reply_cut_off_comes_joined_under_allow_secrets() {
+    use netconf::{NetconfError, TransportError};
+    let mut pieces = vec![hello(true)];
+    pieces.extend(two_chunks(KEY_HEAD, KEY_TAIL, 16));
+    let mut s = NetconfSession::establish(MockTransport::new(pieces), true)
+        .await
+        .unwrap();
+    s.set_policy(netconf::ConfigPolicy::with_default_floor().allow_secrets());
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Transport(TransportError::Closed { partial, .. })) => {
+            assert_eq!(partial, format!("{KEY_HEAD}{KEY_TAIL}"))
+        }
+        other => panic!("expected Closed, got {other:?}"),
+    }
+}
+
+/// **A chunked buffer with no content in it yet goes with the error as it stands**
+/// (0.8.0): a chunk header with none of its data, or only whitespace. Without the
+/// framing it would be empty, and a `close()` the device does not answer would pass
+/// for a clean end.
+#[tokio::test]
+async fn an_unanswered_close_with_no_content_buffered_is_still_a_failure() {
+    use netconf::{NetconfError, TransportError};
+    for buffered in ["\n#5\n", "\r\n\t"] {
+        let pieces = vec![hello(true), buffered.as_bytes().to_vec()];
+        let s = NetconfSession::establish(MockTransport::new(pieces), true)
+            .await
+            .unwrap();
+        match s.close().await {
+            Err(NetconfError::CloseFailed { error, .. }) => match *error {
+                NetconfError::Transport(TransportError::Closed { partial, .. }) => {
+                    assert_eq!(partial, buffered)
+                }
+                other => panic!("{buffered:?}: expected Closed inside, got {other:?}"),
+            },
+            other => panic!("{buffered:?}: expected CloseFailed, got {other:?}"),
+        }
+    }
+}
+
+/// **A timeout after a chunk header with none of its data carries the header**
+/// (0.8.0): a message had begun, so `partial` is not empty.
+#[tokio::test]
+async fn a_timeout_after_a_chunk_header_with_no_data_carries_the_header() {
+    use netconf::NetconfError;
+    let t = StopsWith {
+        inbound: vec![hello(true), b"\n#5\n".to_vec()].into(),
+        end: || NetconfError::Timeout {
+            op: "rpc-recv",
+            limit: std::time::Duration::ZERO,
+            during: String::new(),
+            partial: String::new(),
+            stderr: String::new(),
+        },
+    };
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    s.set_policy(netconf::ConfigPolicy::with_default_floor());
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Timeout { partial, .. }) => assert_eq!(partial, "\n#5\n"),
+        other => panic!("expected a Timeout, got {other:?}"),
+    }
+}
+
 /// **A hello the session cannot use goes with the error** (0.5.13): one with no
 /// capabilities, and one that is not UTF-8, every byte written out.
 #[tokio::test]
@@ -1602,6 +1751,77 @@ async fn data_no_request_asked_for_ends_what_the_session_sends() {
         s.rpc("<unlock/>").await,
         Err(NetconfError::Protocol { .. })
     ));
+}
+
+/// **Data no request asked for is filtered without its chunk headers** (0.8.0), as
+/// a message cut off is: here a chunked message of two chunks whose boundary splits
+/// an `authentication-key` value, sent behind the answer to the first request.
+#[tokio::test]
+async fn data_no_request_asked_for_is_filtered_without_its_chunk_headers() {
+    use netconf::NetconfError;
+    let reply = format!(
+        "<rpc-reply xmlns=\"{}\" message-id=\"1\"><ok/></rpc-reply>",
+        rpc::BASE_1_0
+    );
+    let mut piece = encode(Framing::Chunked, reply.as_bytes());
+    piece.extend(two_chunks(KEY_HEAD, KEY_TAIL, 0).concat());
+    piece.extend_from_slice(b"\n##\n");
+    let mut s = NetconfSession::establish(MockTransport::new(vec![hello(true), piece]), true)
+        .await
+        .unwrap();
+    s.set_policy(netconf::ConfigPolicy::with_default_floor());
+    s.rpc("<lock/>")
+        .await
+        .expect("the first reply is the answer");
+    let e = s.rpc("<get-configuration/>").await.unwrap_err();
+    let (text, debug) = (e.to_string(), format!("{e:?}"));
+    let NetconfError::Protocol { detail, received } = e else {
+        panic!("expected a Protocol error, got {text}");
+    };
+    assert!(detail.contains("no request asked for"), "{detail}");
+    let received = received.expect("the data goes with the error");
+    for shown in [&received, &text, &debug] {
+        assert!(!shown.contains("Def123"), "a secret leaked: {shown}");
+    }
+    assert!(
+        received.contains(&format!("authentication-key {}", netconf::REDACTED)),
+        "{received}"
+    );
+    assert!(!received.contains("\n#"), "a chunk header: {received}");
+    assert!(!text.contains("\\n#"), "a chunk header: {text}");
+}
+
+/// **Whole messages in data no request asked for are filtered on lines of their own**
+/// (0.8.0). Joined with nothing between them, the last line of one and the first of
+/// the next became one line, and the filter read the second as part of the first.
+#[tokio::test]
+async fn whole_messages_no_request_asked_for_are_filtered_on_lines_of_their_own() {
+    use netconf::NetconfError;
+    let reply = format!(
+        "<rpc-reply xmlns=\"{}\" message-id=\"1\"><ok/></rpc-reply>",
+        rpc::BASE_1_0
+    );
+    let mut piece = encode(Framing::Chunked, reply.as_bytes());
+    piece.extend_from_slice(
+        b"\n#13\nsecret x ## c\n##\n\n#30\n foo \"hunter2\"; ## SECRET-DATA\n##\n",
+    );
+    let mut s = NetconfSession::establish(MockTransport::new(vec![hello(true), piece]), true)
+        .await
+        .unwrap();
+    s.set_policy(netconf::ConfigPolicy::with_default_floor());
+    s.rpc("<lock/>")
+        .await
+        .expect("the first reply is the answer");
+    let e = s.rpc("<get-configuration/>").await.unwrap_err();
+    let (text, debug) = (e.to_string(), format!("{e:?}"));
+    let NetconfError::Protocol { received, .. } = e else {
+        panic!("expected a Protocol error, got {text}");
+    };
+    let received = received.expect("the data goes with the error");
+    for shown in [&received, &text, &debug] {
+        assert!(!shown.contains("hunter2"), "a secret leaked: {shown}");
+    }
+    assert!(received.contains(netconf::REDACTED), "{received}");
 }
 
 /// **One call to `rpc` is one request** (0.7.0). Text that would be two requests to

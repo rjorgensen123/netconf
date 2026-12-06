@@ -399,8 +399,10 @@ A transport that returns
 empty bytes before a whole message is in — the peer closed — is `Transport(Closed { detail:
 "peer closed before a complete message", partial, .. })`,
 for the hello and for every reply, and a `Timeout` while a message is coming in carries it the same
-way: `partial` is what had arrived of the message, as it arrived — in chunked framing with its
-chunk headers.
+way. `partial` is the content of the message received so far. In chunked framing that is the data
+of its chunks, joined without the chunk headers, so it passes the filter as a finished reply does
+(0.8.0). What cannot be taken apart as chunks, such as a header cut off at the end, follows as it
+stands. When none of the content has come, `partial` is the bytes as they arrived.
 
 **What the device sent goes with the error**. The parsing, the de-framer and the
 transport build their errors without a policy to hand; the session passes each one through the
@@ -592,7 +594,9 @@ a chunk-size that is empty, not one RFC 6242 allows, 0 or past the cap, and a ch
 not one — `\n#` missing at a chunk's start, no LF after `##` or after the chunk-size — where the
 text also names the bytes found where the frame broke and their offset: `chunked: expected \n# at
 chunk start, found `XY` at byte 7`. In end-of-message framing, a whole message longer than the
-cap is the exception: it carries that message alone, without its terminator and what follows.
+cap is the exception: it carries that message alone, without its terminator and what follows. In
+chunked framing, a buffer past the cap is one too: it carries the message's content, as `partial`
+does (§2), not the chunk headers (0.8.0).
 Whitespace between chunked messages is discarded, anything else there is a violation,
 and a chunk size of 0 is refused. The chunk-size is read as RFC 6242 writes it: decimal
 digits, no leading zero, at most 4294967295 — `007` is a violation, and so is a chunk-size of
@@ -1645,11 +1649,15 @@ request 4 (<lock>)`. Error texts are English.
 **The device's content is data, beside the words**. `Protocol::received`,
 `Timeout::partial`, `Closed::partial`, `Drift::fresh`, `CommittedThenFailed::reply`,
 `WithReplies::replies`, `DeviceError::rest`, the diff of `DeviceChanged` and the texts of
-`SshMessages` hold what the device sent, as it sent it — through a session, filtered as §2 says
+`SshMessages` hold what the device sent, as it sent it but for the chunk framing (below) — through
+a session, filtered as §2 says
 (`Timeout::stderr`, `WithStderr::stderr` and `SshMessages::stderr` are redacted and printable where
 they stand, whatever the policy);
 the entries of `DeviceChanged` and `DeviceError::other` are filtered as the device wrote them and
-then made printable. The error's `Display` takes it along, made printable, so the text stands on its own:
+then made printable. In chunked framing, the `partial` of a message cut off, and
+`Protocol::received` for a message past the cap or for data no request asked for, hold the content
+without the chunk framing (0.8.0). Whole messages in it are on lines of their own, and when none of
+the content has come, the bytes stand as they came. The error's `Display` takes it along, made printable, so the text stands on its own:
 `; the device sent: …`, `; the fresh diff: …` and `; the diff against rollback N: …`, with
 `(empty)` for an empty one, and `; the incomplete message so far: …` when it is not empty.
 `DeviceChanged::rollback` and `diff` are

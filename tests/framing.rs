@@ -346,6 +346,35 @@ fn a_framing_violation_carries_the_bytes_that_stood_there() {
     assert_eq!(bytes.as_deref(), Some("<never-ends"));
 }
 
+/// **A chunked message whose buffer passes the cap carries its content without the
+/// chunk framing** (0.8.0): the data of the whole chunks and of a chunk whose data
+/// has not all come, joined; a header cut off at the end follows as it stands.
+#[test]
+fn a_chunked_message_past_the_cap_carries_its_content_without_the_framing() {
+    let received = |wire: &[u8]| {
+        let mut d = Decoder::with_max_message_size(Framing::Chunked, 10);
+        d.push(wire);
+        match d.next_message() {
+            Err(netconf::NetconfError::Protocol { detail, received }) => {
+                assert!(
+                    detail.contains("chunked message exceeds the maximum (10 B)"),
+                    "{detail}"
+                );
+                received
+            }
+            other => panic!("expected a Protocol error, got {other:?}"),
+        }
+    };
+    assert_eq!(
+        received(b"\n#3\nabc\n#3\ndef\n#4\ngh").as_deref(),
+        Some("abcdefgh")
+    );
+    assert_eq!(
+        received(b"\n#5\nabcde\n#5\nfghij\n#1").as_deref(),
+        Some("abcdefghij\n#1")
+    );
+}
+
 /// **A message may come in at most `MAX_CHUNKS` chunks** (0.7.0). The de-framer
 /// keeps track of where each chunk's data is, and that was held to no limit: a
 /// message in chunks of one byte made the bookkeeping several times the size cap.

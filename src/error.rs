@@ -38,7 +38,10 @@ pub enum NetconfError {
         detail: String,
         /// What the device sent that the error is about (0.5.13): the reply, the
         /// hello, the bytes in the de-framer — as the device sent them, with every
-        /// byte that is not part of valid UTF-8 written as `\xNN`. Through a
+        /// byte that is not part of valid UTF-8 written as `\xNN`. For a chunked
+        /// message whose buffer passes the size cap, and for data no request asked for
+        /// in chunked framing, it is the content without the chunk framing, as
+        /// `partial` of a [`Timeout`](NetconfError::Timeout) is (0.8.0). Through a
         /// session it comes with the device's secrets redacted unless the policy lets
         /// them through, as a reply does. `None` when the error names nothing the
         /// device sent.
@@ -69,9 +72,12 @@ pub enum NetconfError {
         /// session has named the request. Empty when neither the transport nor the
         /// session said.
         during: String,
-        /// The part of a message the session had received when time ran out, as the
-        /// device sent it — in chunked framing with its chunk headers — redacted as a
-        /// reply is (0.5.13). Empty when nothing was waiting to be completed.
+        /// The part of a message the session had received when time ran out, redacted
+        /// as a reply is (0.5.13). In end-of-message framing it is the bytes as the
+        /// device sent them. In chunked framing it is the data of the chunks, joined
+        /// without the chunk headers; a header cut off at the end follows as it stands
+        /// (0.8.0). When none of the content has come, it is the bytes as they came.
+        /// Empty when nothing was waiting to be completed.
         partial: String,
         /// What the device wrote on the subsystem's stderr and had not been handed
         /// over yet (0.7.0) — see [`SshMessages::stderr`]. A device that explains
@@ -254,10 +260,13 @@ pub enum TransportError {
         /// What ended, in words. What the subsystem wrote on stderr is in
         /// `ssh.stderr` (0.7.0; it was part of this text).
         detail: String,
-        /// The part of a message the session had received when it ended, as the
-        /// device sent it — in chunked framing with its chunk headers — redacted as a
-        /// reply is. Empty when nothing was waiting to be completed. From closing
-        /// the transport, what the device sent after the session was over.
+        /// The part of a message the session had received when it ended, redacted as a
+        /// reply is. In end-of-message framing it is the bytes as the device sent
+        /// them. In chunked framing it is the data of the chunks, joined without the
+        /// chunk headers; a header cut off at the end follows as it stands (0.8.0).
+        /// When none of the content has come, it is the bytes as they came. Empty when
+        /// nothing was waiting to be completed. From closing the transport, what the
+        /// device sent after the session was over, as it sent it.
         partial: String,
         /// What the device said over SSH: what the subsystem wrote on stderr, its
         /// login banner, the exit status or signal of the subsystem, its disconnect
