@@ -1412,14 +1412,16 @@ fn matches_pattern_ignoring_case(pattern: &[Pat], m: Match, path: &[String]) -> 
 ///         ParseError::UnbalancedQuote(_) => "quote",
 ///         ParseError::Comment(_) => "comment",
 ///         ParseError::SingleQuote(_) => "single quote",
+///         ParseError::Hash(_) => "hash",
+///         ParseError::Target(_) => "target",
 ///         ParseError::ControlCharacter { .. } => "control character",
 ///         _ => "a later variant",
 ///     }
 /// }
 /// ```
 ///
-/// The same `match` without the wildcard arm does not compile, every variant named
-/// or not:
+/// The same `match` without the wildcard arm does not compile, even with every
+/// variant named:
 ///
 /// ```compile_fail,E0004
 /// use netconf::ParseError;
@@ -1431,6 +1433,8 @@ fn matches_pattern_ignoring_case(pattern: &[Pat], m: Match, path: &[String]) -> 
 ///         ParseError::UnbalancedQuote(_) => "quote",
 ///         ParseError::Comment(_) => "comment",
 ///         ParseError::SingleQuote(_) => "single quote",
+///         ParseError::Hash(_) => "hash",
+///         ParseError::Target(_) => "target",
 ///         ParseError::ControlCharacter { .. } => "control character",
 ///     }
 /// }

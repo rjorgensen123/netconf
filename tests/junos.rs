@@ -427,12 +427,19 @@ async fn load_outside_the_scope_is_refused_in_the_library() {
 }
 
 #[tokio::test]
-async fn load_xml_is_refused_without_a_deliberate_all_free_rwd() {
+async fn load_text_or_xml_is_refused_without_a_deliberate_all_free_rwd() {
     let (mut s, log) = session(vec![]).await;
-    // Even all_free(Rw) is not enough: XML cannot be parsed and checked.
+    // Even all_free(Rw) is not enough: Text and XML cannot be parsed and checked.
     s.set_policy(ConfigPolicy::all_free(Access::Rw));
     match s
         .load_configuration("<configuration/>", LoadAction::Merge, Format::Xml)
+        .await
+    {
+        Err(NetconfError::Policy(reason)) => assert!(reason.contains("all_free(Rwd)")),
+        other => panic!("expected a Policy refusal, got {other:?}"),
+    }
+    match s
+        .load_configuration("system { host-name r1; }", LoadAction::Merge, Format::Text)
         .await
     {
         Err(NetconfError::Policy(reason)) => assert!(reason.contains("all_free(Rwd)")),
@@ -977,6 +984,13 @@ async fn get_with_a_filter_gates_only_on_sensitive_subtrees() {
         s.get_configuration(Some("<configuration><system/></configuration>"))
             .await,
         Err(NetconfError::Policy(_))
+    ));
+    assert!(matches!(
+        s.get_configuration(Some("<configuration><security/></configuration>"))
+            .await,
+        Err(NetconfError::Policy(reason)) if reason
+            == "reading `security` requires an explicit read grant (allow_read) — it carries \
+                device secrets"
     ));
     // ... and allowed with it.
     let (mut s2, _l2) = session(vec![text_reply("...")]).await;
@@ -1878,6 +1892,33 @@ async fn a_copy_onto_a_target_that_is_there_is_refused() {
         .unwrap_err();
     assert!(
         matches!(&e, NetconfError::Policy(m) if m.contains("there already")),
+        "{e}"
+    );
+    assert!(!sent_str(&log).contains("<load-configuration"));
+}
+
+/// **A rename or copy never overwrites what a line before it writes** (0.5.13): the
+/// candidate is empty, and the payload is refused all the same.
+#[tokio::test]
+async fn a_copy_onto_a_target_an_earlier_line_writes_is_refused() {
+    let empty = eom(&format!(
+        "<rpc-reply xmlns=\"{BASE_1_0}\"><configuration-set/></rpc-reply>"
+    ));
+    let (mut s, log) = session(vec![empty]).await;
+    let e = s
+        .load_configuration(
+            "set interfaces ge-0/0/0 unit 20 description x\n\
+             copy interfaces ge-0/0/0 unit 10 to unit 20",
+            LoadAction::Merge,
+            Format::Set,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&e, NetconfError::Policy(m) if m
+            == "the target «interfaces ge-0/0/0 unit 20» of a rename or copy is there \
+                already, written by a line before it — a rename or a copy creates, it does \
+                not overwrite (denied, fail-closed)"),
         "{e}"
     );
     assert!(!sent_str(&log).contains("<load-configuration"));

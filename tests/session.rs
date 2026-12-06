@@ -307,17 +307,6 @@ async fn close_reads_the_reply_before_disconnecting() {
     assert!(sent.contains("<close-session/>"), "{sent}");
 }
 
-/// And a device that closes without replying is not an error: it has ended the
-/// session either way.
-#[tokio::test]
-async fn close_succeeds_even_if_the_device_says_nothing() {
-    let t = MockTransport::new(vec![hello(false)]);
-    let s = NetconfSession::establish(t, true).await.unwrap();
-    s.close()
-        .await
-        .expect("a silent device still ends the session");
-}
-
 /// **Warnings come back.** A reply whose only `<rpc-error>`s are warnings is a
 /// success, and the warnings are kept for `take_warnings` — in order, and handed
 /// over once. They used to be dropped.

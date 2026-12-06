@@ -6,12 +6,6 @@ use netconf::NetconfError;
 use netconf::rpc::parse_rpc_reply;
 
 #[test]
-fn ok_reply_is_ok() {
-    let xml = "<rpc-reply message-id=\"1\"><ok/></rpc-reply>";
-    assert!(parse_rpc_reply(xml).is_ok());
-}
-
-#[test]
 fn data_reply_is_ok() {
     let xml = "<rpc-reply message-id=\"2\"><data><configuration><foo/></configuration></data></rpc-reply>";
     assert!(parse_rpc_reply(xml).is_ok());

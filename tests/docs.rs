@@ -22,6 +22,17 @@ fn ident_prefix(s: &str) -> String {
         .collect()
 }
 
+/// Whether `text` holds `name` as a whole identifier: with no letter, digit or
+/// underscore directly before or after it, so a name inside a longer word does not
+/// count.
+fn mentions(text: &str, name: &str) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        !text[..at].chars().next_back().is_some_and(word)
+            && !text[at + name.len()..].chars().next().is_some_and(word)
+    })
+}
+
 /// Every root re-export/const/module, and every `pub fn/const/struct/enum/
 /// trait/type` in the public modules.
 fn pub_names() -> BTreeSet<String> {
@@ -120,10 +131,7 @@ fn every_public_name_is_in_the_contract_docs() {
     // and that lint has broken this crate's CI before.
     let doc = "docs/API.md";
     let text = read(doc);
-    let missing: Vec<&String> = names
-        .iter()
-        .filter(|n| !text.contains(n.as_str()))
-        .collect();
+    let missing: Vec<&String> = names.iter().filter(|n| !mentions(&text, n)).collect();
     assert!(
         missing.is_empty(),
         "{doc} does not mention these public names: {missing:?} — \

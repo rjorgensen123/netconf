@@ -2,7 +2,7 @@
 //! The configuration filter: ConfigPolicy as WHAT × WHERE, plus the absolute
 //! floor and default-deny.
 
-use netconf::policy::{DEFAULT_PROTECTED_ROOTS, parse_set_payload};
+use netconf::policy::{DEFAULT_PROTECTED_ROOTS, SENSITIVE_READ_ROOTS, parse_set_payload};
 use netconf::{Access, Change, ConfigPolicy, Match, Op, ParseError, Scope};
 
 fn ch(op: Op, path: &[&str]) -> Change {
@@ -308,18 +308,6 @@ fn all_deny_permits_nothing_whatever_is_granted() {
     // The const constructor: usable in a static.
     static DENY: ConfigPolicy = ConfigPolicy::all_deny();
     assert!(DENY.is_all_deny());
-}
-
-#[test]
-fn scope_read_only_denies_all_changes() {
-    let p = ConfigPolicy::read_only();
-    assert!(
-        p.check(&[ch(
-            Op::Set,
-            &["interfaces", "ge-0/0/1", "unit", "1", "family", "ccc"]
-        )])
-        .is_err()
-    );
 }
 
 #[test]
@@ -1532,10 +1520,11 @@ fn change(op: Op, path: &str) -> Change {
     }
 }
 
-/// **The floor holds seven more trees** (0.5.13).
+/// **The floor holds seven more trees** (0.5.13), under a rule that would let each
+/// be deleted.
 #[test]
 fn the_floor_holds_logical_systems_and_the_other_six() {
-    let p = ConfigPolicy::with_default_floor();
+    let p = ConfigPolicy::with_default_floor().allow("*", Match::Node, &[Op::Delete]);
     for tree in [
         "logical-systems",
         "tenants",
@@ -1545,8 +1534,58 @@ fn the_floor_holds_logical_systems_and_the_other_six() {
         "dynamic-profiles",
         "accounting-options",
     ] {
-        assert!(p.check(&[change(Op::Delete, tree)]).is_err(), "{tree}");
+        let v = p.check(&[change(Op::Delete, tree)]).unwrap_err();
+        assert_eq!(
+            v.reason,
+            format!("absolute floor: cannot delete the top-level tree «{tree}»")
+        );
     }
+}
+
+/// The comma-separated `name` list that follows `anchor` in `docs/Filter.md`,
+/// sorted.
+fn documented_trees(anchor: &str) -> Vec<String> {
+    let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/Filter.md"))
+        .expect("docs/Filter.md");
+    let start = doc
+        .find(anchor)
+        .unwrap_or_else(|| panic!("docs/Filter.md has no {anchor:?}"))
+        + anchor.len();
+    let list = doc[start..].trim_start().split("\n\n").next().unwrap_or("");
+    let mut names: Vec<String> = list
+        .split(',')
+        .map(|n| {
+            let n = n.trim();
+            n.strip_prefix('`')
+                .and_then(|n| n.strip_suffix('`'))
+                .unwrap_or_else(|| panic!("not a `name` in the list after {anchor:?}: {n:?}"))
+                .to_string()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// **The floor's trees are the ones `docs/Filter.md` lists.**
+#[test]
+fn the_protected_trees_are_the_ones_the_filter_document_lists() {
+    let mut roots: Vec<&str> = DEFAULT_PROTECTED_ROOTS.to_vec();
+    roots.sort();
+    assert_eq!(
+        documented_trees("`netconf::policy::DEFAULT_PROTECTED_ROOTS`:"),
+        roots
+    );
+}
+
+/// **The sensitive read trees are the ones `docs/Filter.md` lists.**
+#[test]
+fn the_sensitive_read_trees_are_the_ones_the_filter_document_lists() {
+    let mut roots: Vec<&str> = SENSITIVE_READ_ROOTS.to_vec();
+    roots.sort();
+    assert_eq!(
+        documented_trees("reading them requires an explicit grant, `allow_read(tree)`:"),
+        roots
+    );
 }
 
 /// `apply-groups-except` is a known top-level hierarchy (0.5.13).
@@ -1633,6 +1672,22 @@ fn a_logical_system_is_judged_as_the_top_level() {
     assert!(
         p.check_command("show configuration logical-systems ls1 interfaces")
             .is_ok()
+    );
+}
+
+/// **The floor holds inside a logical system and a tenant**, under a rule that would
+/// let the tree be deleted there.
+#[test]
+fn the_floor_holds_inside_a_logical_system_and_a_tenant() {
+    let p = ConfigPolicy::with_default_floor().allow("*", Match::Node, &[Op::Delete]);
+    assert_eq!(
+        p.check_set_payload("delete logical-systems LS1 protocols")
+            .unwrap_err(),
+        "absolute floor: cannot delete the top-level tree «protocols» of «logical-systems LS1»"
+    );
+    assert_eq!(
+        p.check_set_payload("delete tenants t1 system").unwrap_err(),
+        "absolute floor: cannot delete the top-level tree «system» of «tenants t1»"
     );
 }
 
@@ -1897,4 +1952,19 @@ fn all_free_ro_runs_no_command_beyond_show_whatever_is_granted() {
     let rw = ConfigPolicy::all_free(Access::Rw);
     assert!(rw.check_command(grant).is_err());
     rw.allow_command(grant).check_command(grant).unwrap();
+}
+
+/// **A command grant is a prefix of whole words**: a grant for one address is not
+/// a grant for a longer address that begins with it.
+#[test]
+fn a_command_grant_is_a_prefix_of_whole_words() {
+    let e = ConfigPolicy::with_default_floor()
+        .allow_command("clear bgp neighbor 192.0.2.1")
+        .check_command("clear bgp neighbor 192.0.2.10")
+        .unwrap_err();
+    assert!(e.contains("outside the rule set"), "{e}");
+    ConfigPolicy::with_default_floor()
+        .allow_command("clear bgp neighbor")
+        .check_command("clear bgp neighbor 192.0.2.1")
+        .expect("a grant covers the words after it");
 }

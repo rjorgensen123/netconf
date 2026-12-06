@@ -13,6 +13,12 @@ Every notable change to this crate is recorded here. The format follows
 
 - 2026-12-06 — The version is 0.8.0-rc4, a fourth release candidate. The contract in `docs/API.md`
   still applies from 0.8.0-rc3.
+- 2026-12-06 — Tests. The guard that `ParseError` is `#[non_exhaustive]` could not fail; it names
+  every variant now. The protected trees and the sensitive trees are held against the lists in
+  `docs/Filter.md`. The floor inside a logical system, a command grant as whole words, a copy onto a
+  target an earlier line writes, the fingerprint of a diff and the line ending of a redacted line
+  each have a test. `tests/docs.rs` counts a public name only as a whole word. Five tests that
+  repeated another are removed.
 
 ## [0.8.0-rc3]
 

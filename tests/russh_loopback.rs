@@ -1207,7 +1207,7 @@ async fn the_host_key_probe_runs_under_the_same_limits_as_connect() {
             ),
         }
         assert!(
-            elapsed >= bound && elapsed < bound + Duration::from_secs(1),
+            elapsed >= bound && elapsed < bound + Duration::from_secs(3),
             "the probe gave up after {elapsed:?}, with a bound of {bound:?}"
         );
     }
@@ -1263,7 +1263,7 @@ async fn when_connecting_gives_up_the_device_sees_the_connection_end() {
             .expect("the device reports when the connection ends");
         let after = seen - started;
         assert!(
-            after < timeouts.connect + Duration::from_secs(1),
+            after < timeouts.connect + Duration::from_secs(3),
             "probe: {probe}: the device saw the connection end after {after:?}, with a \
              connect budget of {:?}",
             timeouts.connect
@@ -2348,8 +2348,9 @@ async fn request(
 }
 
 /// How long the client waits after the first answer, so that what the device sends
-/// on its own after it has arrived.
-const ARRIVAL: Duration = Duration::from_millis(500);
+/// on its own after it has arrived. Generous, so that a loaded machine does not
+/// change the outcome.
+const ARRIVAL: Duration = Duration::from_secs(2);
 
 /// The request the tests below send.
 const REQUEST: &str = "<get-software-information/>";

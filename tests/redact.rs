@@ -85,23 +85,6 @@ fn radius_and_tacacs_secret() {
 }
 
 #[test]
-fn snmp_v2c_community_stays_readable() {
-    // Note: the community must stay **readable** — that is the whole point here.
-    // (The test name used to shout it in capitals, which `-D warnings` rejects as
-    // a clippy error, so the emphasis lives in this comment instead.)
-    //
-    // A v2c community is not sensitive the way a password is. It travels in clear
-    // on the wire whatever we do here, so hiding it in a diff would protect
-    // nothing and only take readability away from the people who need it.
-    let line = "set snmp community public authorization read-only";
-    assert_eq!(
-        redact_secrets(line),
-        line,
-        "the v2c community must be left untouched"
-    );
-}
-
-#[test]
 fn snmp_v3_keys_are_always_redacted() {
     // v3 auth/priv keys are real secrets: they are redacted in every mode.
     assert_redacted(
@@ -900,12 +883,16 @@ fn a_statement_inside_a_word_in_a_name_place_is_a_hit() {
 
 #[test]
 fn line_structure_is_preserved_exactly() {
+    // The last input is redacted, and keeps its CRLF all the same.
+    let redacted = "set system radius-server 192.0.2.1 secret \"$9$crlfXYZ\"\r\n\
+                    set system host-name r1\r\n";
     for input in [
         "",
         "\n",
         "a\nb\n",
         "\n\n\n",
         "set snmp community x\r\nset snmp community y\r\n",
+        redacted,
     ] {
         let out = r(input);
         assert_eq!(
@@ -919,6 +906,7 @@ fn line_structure_is_preserved_exactly() {
             "CR lost for {input:?} → {out:?}"
         );
     }
+    assert!(!r(redacted).contains("crlfXYZ"), "{:?}", r(redacted));
 }
 
 /// The rare shapes that used to pass redaction untouched.
@@ -1039,13 +1027,21 @@ fn a_diff_that_carries_secrets_has_a_safe_redacted_diff() {
         "+  encrypted-password \"$9$secretHASH\"; ## SECRET-DATA".to_string(),
     );
     assert!(c.diff.contains("secretHASH"));
-    assert_eq!(c.fingerprint(), c.fingerprint());
     assert!(!c.redacted_diff().contains("secretHASH"));
     assert!(c.has_secrets());
 
     let clean = PreparedChange::from_diff("+  encapsulation vlan-ccc;".to_string());
     assert!(!clean.has_secrets());
     assert_eq!(clean.redacted_diff(), clean.diff);
+
+    // The fingerprint is FNV-1a, 64-bit, over the diff: the empty diff gives the
+    // offset basis.
+    assert_eq!(
+        PreparedChange::from_diff(String::new()).fingerprint(),
+        0xcbf2_9ce4_8422_2325
+    );
+    assert_ne!(c.fingerprint(), clean.fingerprint());
+    assert_eq!(clean.fingerprint(), 0x215c_d1d8_7de3_5aea);
 }
 
 // ---------------------------------------------------------------------------
@@ -1961,11 +1957,4 @@ fn a_name_outside_its_context_stays_shown_with_any_separator() {
             assert_eq!(r(&line), line, "{line:?}");
         }
     }
-}
-
-/// A community named after a secret statement, on a line with plain spaces, is
-/// shown as it was beside the reading split at every separator (0.7.0).
-#[test]
-fn a_community_named_after_a_secret_statement_stays_shown_beside_the_separated_reading() {
-    unchanged(&["set policy-options community secret members 65000:100"]);
 }
