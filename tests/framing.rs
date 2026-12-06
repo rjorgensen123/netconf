@@ -286,6 +286,23 @@ fn a_chunk_size_with_a_leading_zero_is_refused() {
     assert!(d.next_message().is_err(), "above the RFC 6242 maximum");
 }
 
+/// **A chunk-size of more than ten digits is refused at once** (0.8.0), before its
+/// line feed has come: no size RFC 6242 allows is that long, and an unfinished
+/// header is read again on every read.
+#[test]
+fn a_chunk_size_of_more_than_ten_digits_is_refused_at_once() {
+    let mut d = Decoder::new(Framing::Chunked);
+    d.push(b"\n#12345678901");
+    let e = d
+        .next_message()
+        .expect_err("eleven digits are more than RFC 6242 allows");
+    assert!(
+        e.to_string()
+            .contains("chunk-size `12345678901` is not one RFC 6242 allows"),
+        "{e}"
+    );
+}
+
 // --- What stood there goes with the error (0.5.13) -------------------------- #
 
 /// **A framing violation names the bytes that stood where the frame was broken,

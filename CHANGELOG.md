@@ -35,6 +35,15 @@ Every notable change to this crate is recorded here. The format follows
   large to add to the clock made the first read panic. The login banner had no bound: it is kept up
   to 4096 bytes, and the text says when it is cut. An empty message on the device's error stream
   logged an event each time; only the first one does.
+- 2026-12-06 — **Breaking for some callers.** What a device can make the reply reader hold or
+  accept. The errors of one reply hold at most 1 MiB, their text and a fixed cost for each error and
+  each entry: nested elements in `<error-info>` could ask for memory by the square of the depth.
+  A second element, text, a CDATA section or a reference outside the root element refuses a reply
+  and a hello, and a byte order mark refuses a reply. A chunk size is refused at its eleventh
+  digit. A raw `rpc` whose attribute value holds `<` is not one request.
+- 2026-12-06 — The language tags and the signal name a device sends over SSH pass the filter, as
+  the texts beside them do. `docs/API.md` names one more known limit of the secret filter: a secret
+  known only by the name of its element is not hidden inside a device's error.
 
 ### Changed
 

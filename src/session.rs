@@ -1047,13 +1047,18 @@ pub(crate) fn redact_content(e: NetconfError) -> NetconfError {
 /// [`redact_content`] for what the device said over SSH.
 fn redact_ssh(mut ssh: SshMessages) -> SshMessages {
     use crate::redact::redact_secrets as redact;
-    // `stderr` is redacted and printable where the transport put it.
+    // `stderr` is redacted and printable where the transport put it. The language
+    // tags, and the name of a signal that is not a standard one, are the device's
+    // text as much as the message beside them (0.8.0).
     ssh.banner = ssh.banner.map(|b| redact(&b));
     if let Some(s) = ssh.exit_signal.as_mut() {
+        s.name = redact(&s.name);
         s.message = redact(&s.message);
+        s.language = redact(&s.language);
     }
     if let Some(d) = ssh.disconnect.as_mut() {
         d.description = redact(&d.description);
+        d.language = redact(&d.language);
     }
     ssh
 }

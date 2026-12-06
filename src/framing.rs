@@ -302,6 +302,12 @@ fn walk_chunks(
         let start = i;
         while i < buf.len() && buf[i].is_ascii_digit() {
             i += 1;
+            // More than ten digits is no size RFC 6242 allows, whatever follows, so
+            // it is refused before its LF has come (0.8.0): an unfinished header is
+            // read again on every read, and its digits were held to no length.
+            if i - start > MAX_CHUNK_SIZE_DIGITS {
+                return Err(size_not_allowed(&buf[start..i], buf));
+            }
         }
         if i >= buf.len() {
             walk.pos = header;
@@ -323,15 +329,8 @@ fn walk_chunks(
         // and no more than 4294967295. `parse` used to read `007` as 7; a device
         // writing that is not writing the standard, and is refused — as the same
         // reader refuses it everywhere a number from the device is read.
-        let size = strict_u32(digits).ok_or_else(|| {
-            NetconfError::protocol_with(
-                format!(
-                    "chunked: chunk-size `{digits}` is not one RFC 6242 allows — decimal \
-                     digits, no leading zero, at most 4294967295"
-                ),
-                bytes_as_text(buf),
-            )
-        })? as usize;
+        let size =
+            strict_u32(digits).ok_or_else(|| size_not_allowed(&buf[start..i], buf))? as usize;
         if size == 0 {
             return Err(NetconfError::protocol_with(
                 "chunked: chunk-size 0",
@@ -374,6 +373,22 @@ fn walk_chunks(
         }
         // Continue the loop: the next chunk header, or end-of-chunks.
     }
+}
+
+/// The most digits a chunk-size RFC 6242 allows has: 4294967295 is ten (0.8.0).
+const MAX_CHUNK_SIZE_DIGITS: usize = 10;
+
+/// The refusal of a chunk-size RFC 6242 does not allow: `digits` as they stand, and
+/// the buffer as it stood.
+fn size_not_allowed(digits: &[u8], buf: &[u8]) -> NetconfError {
+    NetconfError::protocol_with(
+        format!(
+            "chunked: chunk-size `{}` is not one RFC 6242 allows — decimal digits, no \
+             leading zero, at most 4294967295",
+            bytes_as_text(digits)
+        ),
+        bytes_as_text(buf),
+    )
 }
 
 /// A chunked framing violation at `at`: `expected` should have stood there, and the

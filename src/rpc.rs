@@ -135,6 +135,12 @@ pub(crate) fn one_request(inner: &str, eom: bool) -> Result<(), String> {
                     quoted(&no_policy, &e.to_string())
                 ));
             }
+            // The reader takes a `<` inside an attribute value as part of the value,
+            // and XML does not allow one there (0.8.0): `<get a="/><commit/><x b=">`
+            // is one tag to the reader, and what a device reads in it is not known.
+            Ok(Event::Start(e) | Event::Empty(e)) if e.attributes_raw().contains('<') => {
+                return Err("it is not well-formed XML: an attribute in it holds `<`".into());
+            }
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
                 if open.is_empty() {
@@ -206,7 +212,9 @@ pub fn wrap_rpc(message_id: u64, inner: &str) -> String {
 /// `<capability>` used to be read wherever it stood in whatever document came, so
 /// a message that was no hello chose the session's framing. A document with
 /// another root is `Protocol`, as a reply that is no `<rpc-reply>` is. So is one
-/// that ends with an element left open (0.8.0), as a reply is.
+/// that ends with an element left open (0.8.0), as a reply is, and one with anything
+/// outside its root but whitespace, comments, processing instructions, the
+/// declaration and a doctype (0.8.0).
 pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
     hello_capabilities(xml).map_err(without_policy)
 }
@@ -221,6 +229,8 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
     let mut cur = String::new();
     // The local names of the elements that are open, the root first.
     let mut open: Vec<Vec<u8>> = Vec::new();
+    // Whether the root has opened.
+    let mut root_seen = false;
     let not_a_hello = |root: &[u8]| {
         NetconfError::protocol_with(
             format!(
@@ -231,7 +241,20 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
         )
     };
     loop {
-        match reader.read_event() {
+        let event = reader.read_event();
+        // Outside the root, only whitespace, comments, processing instructions, the
+        // declaration and a doctype may stand (0.8.0): a second `<hello>` added its
+        // capabilities.
+        if open.is_empty()
+            && let Ok(ev) = &event
+            && let Some(what) = outside_root(ev, root_seen, filter)
+        {
+            return Err(NetconfError::protocol_with(
+                format!("hello has {what} outside its root element — refusing to read it"),
+                xml,
+            ));
+        }
+        match event {
             Err(e) => {
                 return Err(NetconfError::protocol_with(
                     format!("hello XML parse error: {}", quoted(filter, &e.to_string())),
@@ -245,6 +268,7 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
                 if open.is_empty() && !local_eq(name, b"hello") {
                     return Err(not_a_hello(name));
                 }
+                root_seen = true;
                 open.push(name.to_vec());
                 // `<hello><capabilities><capability>`, and nowhere else.
                 in_cap = open.len() == 3
@@ -260,6 +284,7 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
                 if !local_eq(name, b"hello") {
                     return Err(not_a_hello(name));
                 }
+                root_seen = true;
             }
             Ok(Event::Text(t)) if in_cap => {
                 cur.push_str(&t.xml10_content());
@@ -415,10 +440,20 @@ struct OpenField {
 
 impl OpenField {
     /// Take the text read since the last element boundary as one part of `Info`,
-    /// named by the elements it stands in.
-    fn flush_info(&mut self, text: &mut String) {
+    /// named by the elements it stands in. The part and its names are counted in
+    /// `gathered` before it is made (0.8.0); the text was counted as it was read.
+    fn flush_info(
+        &mut self,
+        text: &mut String,
+        gathered: &mut Gathered<'_>,
+    ) -> Result<(), NetconfError> {
         let t = text.trim();
         if !t.is_empty() {
+            gathered.take(INFO_PART_COST)?;
+            if !self.path.is_empty() {
+                // The names, a `/` between each two, and `: `.
+                gathered.take(self.names_len() + 1)?;
+            }
             self.parts.push(if self.path.is_empty() {
                 t.to_string()
             } else {
@@ -426,20 +461,113 @@ impl OpenField {
             });
         }
         text.clear();
+        Ok(())
+    }
+
+    /// The bytes of the names in `path`, with one more for each name.
+    fn names_len(&self) -> usize {
+        self.path.iter().map(|n| n.len() + 1).sum()
+    }
+}
+
+/// The most the errors of one reply may gather, in bytes (0.8.0): the text of every
+/// field of every `<rpc-error>`, what `other` holds and the names it and `info`
+/// keep, counted as they are read, and a fixed cost for each `<rpc-error>` and each
+/// entry kept in `other` or in the parts of `info`. Each element nested in
+/// `<error-info>` carries the names of every element it stands in, so without a
+/// bound a small reply nested deep asked for memory in proportion to the square of
+/// its depth, and one of empty elements for many times its length.
+const MAX_ERROR_TEXT: usize = 1024 * 1024;
+
+/// What each `<rpc-error>` costs against [`MAX_ERROR_TEXT`] besides its text
+/// (0.8.0): the `DeviceError` it is kept in, and its place in the list of what is
+/// cut out of the reply.
+const ERROR_COST: usize = size_of::<DeviceError>() + size_of::<(usize, usize)>();
+
+/// What each entry in `other` costs against [`MAX_ERROR_TEXT`] besides its text
+/// (0.8.0): the name and the text it is kept as.
+const OTHER_ENTRY_COST: usize = size_of::<(String, String)>();
+
+/// What each part of `info` costs against [`MAX_ERROR_TEXT`] besides its text
+/// (0.8.0): the string it is kept as.
+const INFO_PART_COST: usize = size_of::<String>();
+
+/// How much the errors of a reply have gathered, their text and the fixed costs,
+/// held to [`MAX_ERROR_TEXT`].
+struct Gathered<'a> {
+    /// The bytes counted so far.
+    used: usize,
+    /// The reply, for the refusal to carry.
+    reply: &'a str,
+}
+
+impl Gathered<'_> {
+    /// Count `n` more bytes before they are gathered: `Protocol`, carrying the
+    /// reply, when that would take the errors past [`MAX_ERROR_TEXT`].
+    fn take(&mut self, n: usize) -> Result<(), NetconfError> {
+        match self.used.checked_add(n) {
+            Some(used) if used <= MAX_ERROR_TEXT => {
+                self.used = used;
+                Ok(())
+            }
+            _ => Err(NetconfError::protocol_with(
+                format!(
+                    "rpc-reply: the device's error text exceeds the maximum ({MAX_ERROR_TEXT} B) \
+                     the errors of one reply may hold"
+                ),
+                self.reply,
+            )),
+        }
+    }
+}
+
+/// What stands outside the root element of a message and may not (0.8.0), in words
+/// for the refusal: anything but whitespace, a comment, a processing instruction,
+/// the declaration and a doctype. `root_seen` is whether the root has opened, so an
+/// element is a second one; the caller asks only while no element is open.
+fn outside_root(event: &Event<'_>, root_seen: bool, filter: Filter<'_>) -> Option<String> {
+    match event {
+        Event::Start(e) | Event::Empty(e) if root_seen => {
+            let ln = e.local_name();
+            Some(format!(
+                "a second element, <{}>,",
+                quoted(filter, &String::from_utf8_lossy(ln.as_ref().as_bytes()))
+            ))
+        }
+        Event::Text(t) if !t.as_bytes().iter().all(u8::is_ascii_whitespace) => Some("text".into()),
+        Event::CData(_) => Some("a CDATA section".into()),
+        Event::GeneralRef(_) => Some("a reference".into()),
+        _ => None,
     }
 }
 
 /// Read an `<rpc-reply>`: every `<rpc-error>` in it, errors and warnings alike, in the
 /// order the device sent them, and what the reply holds besides. `Err` only when the
 /// reply itself cannot be read — malformed XML, or a document that is not an
-/// `<rpc-reply>`.
+/// `<rpc-reply>` — or is refused (0.8.0): something outside its root element, a byte
+/// order mark at its start, or errors that gather more than [`MAX_ERROR_TEXT`].
 ///
 /// Only the first error used to be kept, and every other `<rpc-error>` of the reply
 /// — further errors, and all warnings — was dropped. Until 0.5.13 so was the rest
 /// of the reply, a child of `<rpc-error>` that is not one of its fields, text
 /// outside its fields, and the element names inside `<error-info>`.
 pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead, NetconfError> {
+    // The XML reader skips a byte order mark, and the places it gives are then three
+    // bytes off the text the rest of the reply is cut from. A NETCONF message has
+    // none (0.8.0).
+    if xml.starts_with('\u{feff}') {
+        return Err(NetconfError::protocol_with(
+            "reply begins with a byte order mark, which a NETCONF message does not have — \
+             refusing to read it",
+            xml,
+        ));
+    }
     let mut reader = Reader::from_str(xml);
+    // The text the errors have gathered, held to `MAX_ERROR_TEXT` (0.8.0).
+    let mut gathered = Gathered {
+        used: 0,
+        reply: xml,
+    };
     let mut in_error = false;
     // The field being read, together with the local name of the element that
     // opened it. The name matters: without it, a nested tag inside the field — and
@@ -473,6 +601,18 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
         let before = usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
         let event = reader.read_event();
         let after = usize::try_from(reader.buffer_position()).unwrap_or(usize::MAX);
+        // Before the root opens and after it has closed, only whitespace, comments,
+        // processing instructions, the declaration and a doctype may stand (0.8.0): a
+        // second root was read past, and went with the first as its answer.
+        if depth == 0
+            && let Ok(ev) = &event
+            && let Some(what) = outside_root(ev, root_seen.is_some(), filter)
+        {
+            return Err(NetconfError::protocol_with(
+                format!("reply has {what} outside its root element — refusing to read it"),
+                xml,
+            ));
+        }
         match event {
             Err(e) => {
                 return Err(NetconfError::protocol_with(
@@ -495,6 +635,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     *parent = true;
                 }
                 if !in_error && local_eq(name, b"rpc-error") {
+                    gathered.take(ERROR_COST)?;
                     in_error = true;
                     de = DeviceError::default();
                     error_start = before;
@@ -515,12 +656,12 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     // Inside `error-info` the nested names are kept (0.5.13).
                     match cur_field.as_mut() {
                         Some(open) if matches!(open.field, Field::Info) => {
-                            open.flush_info(&mut cur);
+                            open.flush_info(&mut cur, &mut gathered)?;
                             open.path.push(String::from_utf8_lossy(name).into_owned());
                         }
                         Some(_) => {}
                         None => {
-                            take_loose(&mut de, &mut loose);
+                            take_loose(&mut de, &mut loose, &mut gathered)?;
                             // A child that is not one of the known fields is kept by
                             // its name (0.5.13); it used to be dropped.
                             let field = field_of(name).unwrap_or(Field::Other);
@@ -557,14 +698,18 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                 if in_error {
                     match cur_field.as_mut() {
                         Some(open) if matches!(open.field, Field::Info) => {
-                            open.flush_info(&mut cur);
+                            open.flush_info(&mut cur, &mut gathered)?;
+                            let name = String::from_utf8_lossy(name).into_owned();
+                            // The names, a `/` between each two, and `:`, and the part
+                            // (0.8.0).
+                            gathered.take(open.names_len() + name.len() + 1 + INFO_PART_COST)?;
                             let mut path = open.path.clone();
-                            path.push(String::from_utf8_lossy(name).into_owned());
+                            path.push(name);
                             open.parts.push(format!("{}:", path.join("/")));
                         }
                         Some(_) => {}
                         None => {
-                            take_loose(&mut de, &mut loose);
+                            take_loose(&mut de, &mut loose, &mut gathered)?;
                             // An empty child is there, and empty (0.5.13): a known
                             // field is `Some("")`, not absent, and any other is kept
                             // by its name. An empty `bad-element` reads `bad-element:`,
@@ -572,6 +717,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                             let field = field_of(name).unwrap_or(Field::Other);
                             let value = match field {
                                 Field::Info if !local_eq(name, b"error-info") => {
+                                    gathered.take(name.len() + 1)?;
                                     format!("{}:", String::from_utf8_lossy(name))
                                 }
                                 _ => String::new(),
@@ -582,7 +728,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                                 path: Vec::new(),
                                 parts: Vec::new(),
                             };
-                            set_field(&mut de, &open, value);
+                            set_field(&mut de, &open, value, &mut gathered)?;
                         }
                     }
                 } else {
@@ -592,6 +738,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     // A self-closing `<rpc-error/>` is still an error, not a silent
                     // success: it has no severity, so it is fatal.
                     if local_eq(name, b"rpc-error") {
+                        gathered.take(ERROR_COST)?;
                         errors.push(DeviceError::default());
                         cut.push((before, after));
                     } else if !local_eq(name, b"ok") && !local_eq(name, b"rpc-reply") {
@@ -601,6 +748,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
             }
             Ok(Event::Text(t)) if in_error => {
                 let s = t.xml10_content();
+                gathered.take(s.len())?;
                 if cur_field.is_some() {
                     cur.push_str(&s);
                 } else {
@@ -609,6 +757,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
             }
             Ok(Event::GeneralRef(r)) if in_error => {
                 let s = resolve_entity(&r, filter).map_err(|e| e.about(xml))?;
+                gathered.take(s.len())?;
                 if cur_field.is_some() {
                     cur.push_str(&s);
                 } else {
@@ -617,6 +766,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
             }
             Ok(Event::CData(t)) if in_error => {
                 // CDATA is raw and unescaped, so take the content directly.
+                gathered.take(t.len())?;
                 let s = t.into_inner().into_owned();
                 if cur_field.is_some() {
                     cur.push_str(&s);
@@ -648,13 +798,14 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
             // order (0.8.0): after the loose text before it, and after the field it
             // stands in.
             Ok(Event::Comment(t)) => {
-                let text = t.trim().to_string();
                 if in_error {
-                    let entry = ("#comment".to_string(), text);
+                    let text = t.trim();
+                    gathered.take(OTHER_ENTRY_COST + "#comment".len() + text.len())?;
+                    let entry = ("#comment".to_string(), text.to_string());
                     if cur_field.is_some() {
                         within_field.push(entry);
                     } else {
-                        take_loose(&mut de, &mut loose);
+                        take_loose(&mut de, &mut loose, &mut gathered)?;
                         de.other.push(entry);
                     }
                 } else {
@@ -662,13 +813,14 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                 }
             }
             Ok(Event::PI(t)) => {
-                let text = t.trim().to_string();
                 if in_error {
-                    let entry = ("#pi".to_string(), text);
+                    let text = t.trim();
+                    gathered.take(OTHER_ENTRY_COST + "#pi".len() + text.len())?;
+                    let entry = ("#pi".to_string(), text.to_string());
                     if cur_field.is_some() {
                         within_field.push(entry);
                     } else {
-                        take_loose(&mut de, &mut loose);
+                        take_loose(&mut de, &mut loose, &mut gathered)?;
                         de.other.push(entry);
                     }
                 } else {
@@ -681,7 +833,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                 let name = ln.as_ref().as_bytes();
                 if in_error && cur_field.is_none() && local_eq(name, b"rpc-error") {
                     in_error = false;
-                    take_loose(&mut de, &mut loose);
+                    take_loose(&mut de, &mut loose, &mut gathered)?;
                     // Every `<rpc-error>` is kept, warnings included. Which of them
                     // fail the call is `split_reply_errors`' decision.
                     errors.push(std::mem::take(&mut de));
@@ -693,19 +845,21 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     if closes {
                         if let Some(mut open) = cur_field.take() {
                             let value = if matches!(open.field, Field::Info) {
-                                open.flush_info(&mut cur);
+                                open.flush_info(&mut cur, &mut gathered)?;
+                                // The ` · ` between each two parts (0.8.0).
+                                gathered.take(" · ".len() * open.parts.len().saturating_sub(1))?;
                                 open.parts.join(" · ")
                             } else {
                                 cur.trim().to_string()
                             };
-                            set_field(&mut de, &open, value);
+                            set_field(&mut de, &open, value, &mut gathered)?;
                             de.other.append(&mut within_field);
                         }
                     } else if let Some(open) = cur_field.as_mut()
                         && matches!(open.field, Field::Info)
                         && open.path.last().is_some_and(|n| n.as_bytes() == name)
                     {
-                        open.flush_info(&mut cur);
+                        open.flush_info(&mut cur, &mut gathered)?;
                         open.path.pop();
                     }
                 } else {
@@ -750,15 +904,22 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
 }
 
 /// Text inside an `<rpc-error>` and outside every element in it, kept as an entry
-/// of its own in `other` under the name `#text` (0.5.13).
-fn take_loose(de: &mut DeviceError, loose: &mut String) {
+/// of its own in `other` under the name `#text` (0.5.13). The entry and its name are
+/// counted in `gathered` (0.8.0); the text was counted as it was read.
+fn take_loose(
+    de: &mut DeviceError,
+    loose: &mut String,
+    gathered: &mut Gathered<'_>,
+) -> Result<(), NetconfError> {
     let t = loose.trim();
     if !t.is_empty() {
+        gathered.take(OTHER_ENTRY_COST + "#text".len())?;
         // As the device wrote it: `ReplyRead::finish` filters it, then makes it
         // printable.
         de.other.push(("#text".to_string(), t.to_string()));
     }
     loose.clear();
+    Ok(())
 }
 
 /// `xml` with every range in `cut` taken out. The ranges are in order and do not
@@ -1007,16 +1168,25 @@ fn field_of(name: &[u8]) -> Option<Field> {
     }
 }
 
-fn set_field(de: &mut DeviceError, open: &OpenField, v: String) {
+/// Put `v`, the text of the field `open` that has closed, where it belongs in `de`.
+/// An entry that goes into `other`, and its name, are counted in `gathered` (0.8.0);
+/// the text was counted as it was read.
+fn set_field(
+    de: &mut DeviceError,
+    open: &OpenField,
+    v: String,
+    gathered: &mut Gathered<'_>,
+) -> Result<(), NetconfError> {
     let f = open.field;
     // A child that is not a known field is kept by its name, made printable like
     // the fields; what the device wrote in it is kept as written here, and
     // `ReplyRead::finish` redacts it under the session's policy, as a reply is,
     // before it makes it printable (0.5.13).
     if let Field::Other = f {
+        gathered.take(OTHER_ENTRY_COST + open.name.len())?;
         de.other
             .push((printable(&String::from_utf8_lossy(&open.name)), v));
-        return;
+        return Ok(());
     }
     // Sanitising the output: Junos often echoes the offending configuration line in
     // `<error-message>` and `<error-path>`, and a `DeviceError` ends up in the
@@ -1024,9 +1194,12 @@ fn set_field(de: &mut DeviceError, open: &OpenField, v: String) {
     // may a control character (0.5.11): every field is made printable, so the
     // device's text stays on its own line and shows what it holds. Every field is
     // kept as the device wrote it here; `ReplyRead::finish` filters it under the
-    // session's policy and then makes it printable (0.5.13). `error-type`, `-tag` and
-    // `-severity` are meant to be fixed values, but nothing makes the device keep to
-    // that, so they pass the filter like the rest.
+    // session's policy and then makes it printable (0.5.13). The filter reads the
+    // text taken out of the field's markup, not the markup, so a secret that the
+    // filter knows only by the name of its element — `<authentication-key>` as a
+    // child here, or inside the message — is not hidden in an error. `error-type`,
+    // `-tag` and `-severity` are meant to be fixed values, but nothing makes the
+    // device keep to that, so they pass the filter like the rest.
     let slot = match f {
         Field::Type => &mut de.error_type,
         Field::Tag => &mut de.tag,
@@ -1035,17 +1208,19 @@ fn set_field(de: &mut DeviceError, open: &OpenField, v: String) {
         Field::Message => &mut de.message,
         Field::AppTag => &mut de.app_tag,
         Field::Info => &mut de.info,
-        Field::Other => return,
+        Field::Other => return Ok(()),
     };
     // A field the device sent again: the first stays where it is, and this one is
     // kept by its name in `other`, as the device wrote it — `ReplyRead::finish`
     // filters it and makes it printable (0.5.13). It used to overwrite the first.
     if slot.is_some() {
+        gathered.take(OTHER_ENTRY_COST + open.name.len())?;
         de.other
             .push((printable(&String::from_utf8_lossy(&open.name)), v));
-        return;
+        return Ok(());
     }
     *slot = Some(v);
+    Ok(())
 }
 
 /// Whether the local name of an element or an attribute — its name without a

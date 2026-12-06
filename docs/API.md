@@ -361,8 +361,9 @@ end-of-message framing it must not hold `]]>]]>`. Text that would be two request
 two elements side by side, or an end tag that closes the `<rpc>` it is sent in — or none, or that
 leaves an element open, closes one with another's end tag, or holds markup the XML reader cannot
 read, is refused as `Protocol` with nothing sent: `the request is not one request, and was not
-sent: <what it is instead>`. That is the whole check: it reads no attributes, and passes entities
-as they stand.
+sent: <what it is instead>`. So is an attribute value that holds `<`, which XML does not allow
+there: `it is not well-formed XML: an attribute in it holds `<`` (0.8.0). That is the whole
+check: of the attributes it reads nothing else, and it passes entities as they stand.
 The session is as it was after the refusal. The requests of the typed helpers pass the same check.
 
 **`set_synchronize_commits`** is for devices with two Routing Engines. When it is on,
@@ -381,7 +382,11 @@ hello, and nowhere else. A hello with no capabilities
 is `Protocol`, and so is one that is not UTF-8, that does not parse as XML, or that uses an entity
 other than the five predefined ones and character references anywhere in its text; attribute
 values are not read. A hello that ends with an element left open is `Protocol`, as a reply is:
-`hello: incomplete XML (unclosed elements at EOF)`, with the hello in `received`. Data the device
+`hello: incomplete XML (unclosed elements at EOF)`, with the hello in `received`. Before the
+`<hello>` and after it, only whitespace, comments, processing instructions, the XML declaration
+and a doctype may stand, as in a reply: a second element, text, a CDATA section or a reference
+there is `Protocol`, `hello has <what> outside its root element — refusing to read it`,
+with the hello in `received` (0.8.0). Data the device
 sends after its hello, before the first request, stops a switch to chunked framing as `Protocol`;
  whitespace there is tolerated. The hello with no capabilities, the hello that is not
 UTF-8 and the data after it go with the error in `received`. A hello exchange that fails ends the
@@ -423,9 +428,25 @@ message-id="N">` (N counts from 1 per session) and returns the raw reply. What i
 - a document that is not an `<rpc-reply>`: `reply is not an <rpc-reply> but a <root> — refusing
   to read it as one`, naming the root that stood there — an empty `<rpc-reply/>` is an ordinary
   answer;
- a document that holds a fatal `<rpc-error>` is `Device` whatever its root, since the
-  error is the more specific answer; a document with no element at all is `reply contains no
-  elements at all`;
+ a document that holds a fatal `<rpc-error>`, as its root or inside it, is `Device` whatever
+  its root, since the error is the more specific answer; a document with no element at all is
+  `reply contains no elements at all`;
+- anything before the root element or after it but whitespace, comments, processing
+  instructions, the XML declaration and a doctype (0.8.0): `reply has <what> outside its root
+  element — refusing to read it`, where `<what>` is `a second element, <name>,`, `text`, `a CDATA
+  section` or `a reference`, an entity or a character reference. A second `<rpc-reply>` is
+  refused so, and a fatal `<rpc-error>` after the root as well;
+- a reply that begins with a byte order mark, which a NETCONF message does not have (0.8.0):
+  `reply begins with a byte order mark, which a NETCONF message does not have — refusing to read
+  it`;
+- errors that gather more than 1 MiB, 1048576 bytes, together (0.8.0): the device's text in
+  every field of every `<rpc-error>` of the reply, what `other` holds, and the names `info` and
+  `other` keep, counted as they are read, and a fixed cost for each `<rpc-error>` and for each
+  entry kept in `other` or in the parts of `info`, near what each takes in memory: `rpc-reply:
+  the device's error text exceeds the maximum (1048576 B) the errors of one reply may hold`.
+  Each element nested in `<error-info>` carries the names of the elements it stands in, so it is
+  the depth of the nesting, or a great many elements, more than the length of the reply, that
+  reaches it;
 - XML that does not parse, or is incomplete at the end, or uses an entity other than the five
   predefined ones and character references — anywhere in the reply's text; attribute values are
   not read, so an attribute written against XML's rules makes the reply fail on the
@@ -574,10 +595,12 @@ chunk start, found `XY` at byte 7`. In end-of-message framing, a whole message l
 cap is the exception: it carries that message alone, without its terminator and what follows.
 Whitespace between chunked messages is discarded, anything else there is a violation,
 and a chunk size of 0 is refused. The chunk-size is read as RFC 6242 writes it: decimal
-digits, no leading zero, at most 4294967295 — `007` is a violation. De-framing a message
-costs time in proportion to its size, however many reads it arrives in: the EOM search
+digits, no leading zero, at most 4294967295 — `007` is a violation, and so is a chunk-size of
+more than ten digits, as soon as the eleventh has come and before its LF (0.8.0). De-framing a
+message costs time in proportion to its size, however many reads it arrives in: the EOM search
 and the chunked walk both resume where they stopped, rather than start over on every
-read.
+read; what is read again is only the header of a chunk that a read cut off, and a header is at
+most `\n#` and ten digits.
 
 **The size cap is part of the contract:** `DEFAULT_MAX_MESSAGE` = **64 MiB** — `Decoder::new` uses
 it, `with_max_message_size` sets another — applied to the
@@ -1983,4 +2006,8 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
 - A secret XML element is read as a leaf. One that holds another element on the same line —
   `<authentication-key><x>a</x>b</authentication-key>` — is redacted up to the first closing tag on
   the line, and the text after it is not.
+- In a device's error, the filter reads the text of each field after it is taken out of its markup.
+  A secret the filter knows only by the name of its element —
+  `<rpc-error><authentication-key>…</authentication-key></rpc-error>` — is not redacted there, as it
+  is in a reply; a secret it knows by its form or by a statement written as text is.
 

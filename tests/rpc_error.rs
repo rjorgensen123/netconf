@@ -775,3 +775,161 @@ fn a_fatal_rpc_error_is_reported_whatever_wraps_it() {
         }
     }
 }
+
+/// **The text the errors of one reply gather is bounded** (0.8.0). Each element
+/// nested in `<error-info>` adds a part that carries the names of every element it
+/// stands in, so a small reply nested deep, or with many empty children under a
+/// long name, asked for gigabytes before any error was raised. Errors that reach
+/// 1 MiB of text refuse the reply as `Protocol`; the same shape, small, reads as
+/// before.
+#[test]
+fn the_text_the_errors_of_a_reply_gather_is_bounded() {
+    // About 16 KB of reply, nested 2000 deep with a word at each level: about 4 MB
+    // of parts.
+    let deep = format!(
+        "<rpc-reply><rpc-error><error-info>{}{}</error-info></rpc-error></rpc-reply>",
+        "<a>x".repeat(2000),
+        "</a>".repeat(2000)
+    );
+    // About 10 KB of reply, 2000 empty children under a name of 1000 characters:
+    // about 2 MB of parts.
+    let parent = "p".repeat(1000);
+    let wide = format!(
+        "<rpc-reply><rpc-error><error-info><{parent}>{}</{parent}></error-info>\
+         </rpc-error></rpc-reply>",
+        "<b/>".repeat(2000)
+    );
+    for xml in [&deep, &wide] {
+        match parse_rpc_reply(xml) {
+            Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+                detail,
+                "rpc-reply: the device's error text exceeds the maximum (1048576 B) the \
+                 errors of one reply may hold"
+            ),
+            Err(e) => panic!("expected a Protocol error, got {:.300}", e.to_string()),
+            Ok(_) => panic!("expected a Protocol error, got Ok"),
+        }
+    }
+
+    let small = format!(
+        "<rpc-reply><rpc-error><error-info>{}{}</error-info></rpc-error></rpc-reply>",
+        "<a>x".repeat(3),
+        "</a>".repeat(3)
+    );
+    match parse_rpc_reply(&small) {
+        Err(NetconfError::Device(d)) => {
+            assert_eq!(d.info.as_deref(), Some("a: x · a/a: x · a/a/a: x"));
+        }
+        other => panic!("expected a Device error, got {other:?}"),
+    }
+}
+
+/// **What the errors of one reply hold besides text counts against the same bound**
+/// (0.8.0): a fixed cost for each `<rpc-error>` and for each entry kept in `other` or
+/// in the parts of `info`. A reply of empty elements held hundreds of bytes for each
+/// dozen it was long, with no bound but the size of the message.
+#[test]
+fn what_the_errors_of_a_reply_hold_is_bounded() {
+    for xml in [
+        format!("<rpc-reply>{}</rpc-reply>", "<rpc-error/>".repeat(5000)),
+        format!(
+            "<rpc-reply><rpc-error>{}</rpc-error></rpc-reply>",
+            "<x/>".repeat(25_000)
+        ),
+        format!(
+            "<rpc-reply><rpc-error><error-info>{}</error-info></rpc-error></rpc-reply>",
+            "<x/>".repeat(45_000)
+        ),
+    ] {
+        match parse_rpc_reply(&xml) {
+            Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+                detail,
+                "rpc-reply: the device's error text exceeds the maximum (1048576 B) the \
+                 errors of one reply may hold"
+            ),
+            Err(e) => panic!("expected a Protocol error, got {:.300}", e.to_string()),
+            Ok(_) => panic!("expected a Protocol error, got Ok"),
+        }
+    }
+}
+
+/// **Nothing but whitespace, comments, processing instructions and the declaration
+/// stands outside the root element** (0.8.0), of a reply or a hello. A second root,
+/// text before the root, or a CDATA section or a reference after it, was read past: a second `<rpc-reply>` went with the first
+/// as the answer to its request, and a second `<hello>` added its capabilities.
+#[test]
+fn content_outside_the_root_element_is_refused() {
+    use netconf::rpc::parse_hello_capabilities;
+    let hello = |cap: &str| {
+        format!("<hello><capabilities><capability>{cap}</capability></capabilities></hello>")
+    };
+
+    for (xml, found) in [
+        (
+            "<rpc-reply message-id=\"1\"><ok/></rpc-reply><rpc-reply message-id=\"2\"><ok/></rpc-reply>",
+            "a second element, <rpc-reply>,",
+        ),
+        ("garbage<rpc-reply/>", "text"),
+        ("<rpc-reply/><![CDATA[x]]>", "a CDATA section"),
+        ("<rpc-reply/>&amp;", "a reference"),
+        ("<rpc-reply/>&#65;", "a reference"),
+    ] {
+        match parse_rpc_reply(xml) {
+            Err(NetconfError::Protocol { detail, received }) => {
+                assert_eq!(
+                    detail,
+                    format!("reply has {found} outside its root element — refusing to read it")
+                );
+                assert_eq!(received.as_deref(), Some(xml));
+            }
+            other => panic!("{xml}: expected a Protocol error, got {other:?}"),
+        }
+    }
+    let two = format!("{}{}", hello("urn:example:a"), hello("urn:example:b"));
+    match parse_hello_capabilities(&two) {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "hello has a second element, <hello>, outside its root element — refusing to \
+                 read it"
+            );
+            assert_eq!(received.as_deref(), Some(two.as_str()));
+        }
+        other => panic!("expected a Protocol error, got {other:?}"),
+    }
+
+    // A declaration, a comment before the root and a line break after it are read as
+    // before.
+    let around = |root: &str| {
+        format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- user example -->\n{root}\n")
+    };
+    assert!(
+        parse_rpc_reply(&around("<rpc-reply><ok/></rpc-reply>"))
+            .expect("a reply")
+            .is_empty()
+    );
+    assert_eq!(
+        parse_hello_capabilities(&around(&hello("urn:example:a"))).expect("a hello"),
+        ["urn:example:a"]
+    );
+}
+
+/// **A reply that begins with a byte order mark is refused** (0.8.0). A NETCONF
+/// message has none; the XML reader skips it, so the places it gave were three bytes
+/// off the text, and the rest of the reply beside an error was cut in the wrong place.
+#[test]
+fn a_reply_that_begins_with_a_byte_order_mark_is_refused() {
+    let xml = "\u{feff}<rpc-reply><rpc-error><error-message>x</error-message></rpc-error>\
+               <data/></rpc-reply>";
+    match parse_rpc_reply(xml) {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "reply begins with a byte order mark, which a NETCONF message does not have \
+                 — refusing to read it"
+            );
+            assert_eq!(received.as_deref(), Some(xml));
+        }
+        other => panic!("expected a Protocol error, got {other:?}"),
+    }
+}

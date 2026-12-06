@@ -668,7 +668,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
             )
             .await
             .map_err(|e| self.filtered(e))?;
-        let candidate = configuration_set(&reply).map_err(|e| self.filtered(e))?;
+        let filter = |text: &str| self.redacted(text.to_string());
+        let candidate = configuration_set(&reply, &filter).map_err(|e| self.filtered(e))?;
         for (i, line) in lines.iter().enumerate() {
             let Some(target) = line.target() else {
                 continue;
@@ -1329,8 +1330,9 @@ fn no_control(text: &str, refuse: &dyn Fn(String) -> NetconfError) -> Result<(),
 /// compare reply without `<configuration-output>` is: it used to read as an empty
 /// candidate, and a target in a candidate the device never showed read as not there.
 /// An element that is there and empty is an empty candidate. Text in a `CDATA`
-/// section is text (0.7.0; it was skipped).
-fn configuration_set(xml: &str) -> Result<String, NetconfError> {
+/// section is text (0.7.0; it was skipped). The name of an entity it cannot resolve
+/// goes through `filter` before it is made printable (0.8.0).
+fn configuration_set(xml: &str, filter: crate::rpc::Filter<'_>) -> Result<String, NetconfError> {
     let mut reader = Reader::from_str(xml);
     let (mut inside, mut seen, mut out) = (false, false, String::new());
     let broken =
@@ -1362,8 +1364,7 @@ fn configuration_set(xml: &str) -> Result<String, NetconfError> {
             Event::Text(t) if inside => out.push_str(&t.xml10_content()),
             Event::CData(t) if inside => out.push_str(&t),
             Event::GeneralRef(r) if inside => out.push_str(
-                &crate::rpc::resolve_entity(&r, &|t: &str| t.to_string())
-                    .map_err(|e| broken(e.to_string()))?,
+                &crate::rpc::resolve_entity(&r, filter).map_err(|e| broken(e.to_string()))?,
             ),
             _ => {}
         }
@@ -1724,5 +1725,25 @@ mod own_commit_tests {
         assert!(
             not_own_commit(&[], &history(&[("ops", "t2"), ("x", "t1")]), Some("ops")).is_some()
         );
+    }
+}
+
+#[cfg(test)]
+mod candidate_tests {
+    //! The candidate a rename or a copy is checked against — see `configuration_set`.
+    use super::configuration_set;
+
+    /// The name of an unknown entity in the candidate passes the filter it is given
+    /// (0.8.0), as in the other readers of what the device sent.
+    #[test]
+    fn an_unknown_entity_in_the_candidate_passes_the_filter() {
+        let xml = "<rpc-reply><configuration-set>&$9$abcDEF;</configuration-set></rpc-reply>";
+        match configuration_set(xml, &crate::rpc::no_policy) {
+            Err(crate::NetconfError::Protocol { detail, .. }) => {
+                assert!(detail.contains("unknown XML entity"), "{detail}");
+                assert!(!detail.contains("abcDEF"), "{detail}");
+            }
+            other => panic!("expected a Protocol error, got {other:?}"),
+        }
     }
 }

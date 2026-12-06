@@ -93,7 +93,8 @@ against the code, and the checks (`check_target`, `Timeouts::validate`, the comm
 
 **An input a change adds gets an upper bound, an error that says when it is hit, and a line in
 `docs/API.md`.** Refused past a bound today: a message from the device over `DEFAULT_MAX_MESSAGE`
-(64 MiB) or in more than `MAX_CHUNKS` chunks, a commit comment over `MAX_COMMIT_COMMENT`
+(64 MiB) or in more than `MAX_CHUNKS` chunks, a reply whose errors gather more than 1 MiB of the
+device's text and a fixed cost per error and per entry, a commit comment over `MAX_COMMIT_COMMENT`
 characters, a confirm timeout outside 1 to 65535 minutes, port 0, and `Timeouts` with a ceiling
 outside one to ten minutes. Capped, and the text says
 so: the device's stderr at 4096 bytes a session, and what it sends after the close at

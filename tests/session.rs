@@ -1039,6 +1039,47 @@ async fn what_the_device_said_over_ssh_comes_as_sent_under_allow_secrets() {
     assert_eq!(end.ssh.disconnect, sent.disconnect);
 }
 
+/// **The language tags and a signal's name the device sent over SSH pass the
+/// filter** (0.8.0), as the exit signal's message and the disconnect's description
+/// beside them do: they are the device's text too, and went out as it sent them.
+#[tokio::test]
+async fn the_language_tags_and_the_signal_name_said_over_ssh_are_redacted_in_the_close() {
+    let ok = format!("<rpc-reply xmlns=\"{}\"><ok/></rpc-reply>", rpc::BASE_1_0);
+    let tag = |secret: &str| format!("en\nsecret {secret};");
+    let name = |secret: &str| format!("USR3\nsecret {secret};");
+    let said = netconf::error::SshMessages {
+        exit_signal: Some(netconf::error::ExitSignal {
+            name: name(SAID_SECRET),
+            core_dumped: false,
+            message: "netconf stopped".into(),
+            language: tag(SAID_SECRET),
+        }),
+        disconnect: Some(netconf::error::SshDisconnect {
+            code: 11,
+            description: "going down".into(),
+            language: tag(SAID_SECRET),
+        }),
+        ..Default::default()
+    };
+    let t = SaysOverSsh {
+        inbound: vec![hello(false), encode(Framing::Eom, ok.as_bytes())].into(),
+        said,
+    };
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    s.set_policy(netconf::ConfigPolicy::with_default_floor());
+    let end = s.close().await.expect("the device answers the close");
+    assert_eq!(
+        end.ssh
+            .exit_signal
+            .map(|signal| (signal.name, signal.language)),
+        Some((name(netconf::REDACTED), tag(netconf::REDACTED)))
+    );
+    assert_eq!(
+        end.ssh.disconnect.map(|disconnect| disconnect.language),
+        Some(tag(netconf::REDACTED))
+    );
+}
+
 /// **A `Closed` that carries what the device said over SSH reaches the caller with
 /// the banner's secret redacted** under the ordinary policy.
 #[tokio::test]
@@ -1618,6 +1659,29 @@ async fn a_request_that_is_not_one_request_is_not_sent() {
         .expect("one request");
     let sent = String::from_utf8_lossy(&log.lock().unwrap()).into_owned();
     assert!(sent.contains("message-id=\"1\""), "{sent}");
+}
+
+/// **A `<` in an attribute value is not one request** (0.8.0). It is not well-formed
+/// XML: the XML reader took `<get a="/><commit/><x b="></get>` for one element, and
+/// what a device reads in it is another matter. Refused, with nothing sent.
+#[tokio::test]
+async fn a_left_angle_in_an_attribute_value_is_not_one_request() {
+    use netconf::NetconfError;
+    let (t, log) = MockTransport::recording(vec![hello(false)]);
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    let hello_only = log.lock().unwrap().len();
+    match s.rpc("<get a=\"/><commit/><x b=\"></get>").await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "the request is not one request, and was not sent: it is not well-formed \
+                 XML: an attribute in it holds `<`"
+            );
+            assert_eq!(received, None);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(log.lock().unwrap().len(), hello_only, "it was sent");
 }
 
 /// `]]>]]>` ends a message only in end-of-message framing. In chunked framing it
