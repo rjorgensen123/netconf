@@ -7,6 +7,13 @@ Every notable change to this crate is recorded here. The format follows
 > **Note:** before 1.0 the API can change between minor versions. `docs/API.md` names the
 > version its contract applies from, and that number moves only when the public surface does.
 
+## [0.8.0-rc4]
+
+### Changed
+
+- 2026-12-06 — The version is 0.8.0-rc4, a fourth release candidate. The contract in `docs/API.md`
+  still applies from 0.8.0-rc3.
+
 ## [0.8.0-rc3]
 
 ### Security

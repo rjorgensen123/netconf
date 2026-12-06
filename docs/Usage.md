@@ -11,7 +11,7 @@ variant — is in [API](API.md).
 
 ```toml
 [dependencies]
-netconf = { version = "0.8.0-rc3", features = ["russh-transport"] }
+netconf = { version = "0.8.0-rc4", features = ["russh-transport"] }
 krypto  = "0.10.0-rc2"   # for the password
 ```
 
