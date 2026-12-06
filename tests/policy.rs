@@ -216,6 +216,43 @@ fn scope_descriptions_rw_sets_but_does_not_delete_unit() {
     );
 }
 
+/// **A scope does not take `interface-range` or `interface-set` for an interface
+/// name** (0.8.0), nor a prefix of either in any case: a range's name is the
+/// caller's own word, and could be `description` or `unit`. A rule the caller
+/// writes with `allow` is not affected.
+#[test]
+fn a_scope_does_not_take_an_interface_range_or_set_for_an_interface_name() {
+    let descriptions =
+        ConfigPolicy::with_default_floor().grant(Scope::InterfaceDescriptions, Access::Rwd);
+    let units = ConfigPolicy::with_default_floor().grant(Scope::LogicalUnits, Access::Rwd);
+    for (policy, payload) in [
+        (
+            &descriptions,
+            "set interfaces interface-range description member ge-0/0/1",
+        ),
+        (
+            &units,
+            "set interfaces interface-range unit unit 0 family inet address 192.0.2.1/24",
+        ),
+        (&descriptions, "set interfaces interface-set description x"),
+        (&units, "delete interfaces interface-set unit unit"),
+        (
+            &descriptions,
+            "set interfaces Interface-R description member ge-0/0/1",
+        ),
+    ] {
+        let e = policy.check_set_payload(payload).expect_err(payload);
+        assert_eq!(e, DEFAULT_DENY, "{payload}");
+    }
+    units
+        .check_set_payload("set interfaces ge-0/0/1 unit 0 family inet address 192.0.2.1/24")
+        .expect("an ordinary interface name");
+    ConfigPolicy::with_default_floor()
+        .allow("interfaces * description", Match::Subtree, &[Op::Set])
+        .check_set_payload("set interfaces interface-range description member ge-0/0/1")
+        .expect("a rule written with allow reads its `*` as any word");
+}
+
 /// **`read_only` is the ordinary policy's reading side, and nothing else** (0.5.11).
 /// It reads as `with_default_floor` reads — the sensitive trees behind an
 /// `allow_read` grant, which is the one grant it takes — and it permits `show` with
@@ -796,6 +833,24 @@ fn introspection_reports_default_deny_and_all_free() {
     assert!(free.describe().contains("all-free"));
 }
 
+/// **A blank rule pattern records no rule** (0.8.0), as a blank `allow_command`
+/// grants nothing: as `Subtree`, a pattern with no words would match every path,
+/// and a blank value is what a missing setting becomes.
+#[test]
+fn a_blank_rule_pattern_records_no_rule() {
+    for blank in ["", "   ", "\t"] {
+        let p =
+            ConfigPolicy::with_default_floor().allow(blank, Match::Subtree, &[Op::Set, Op::Delete]);
+        assert!(p.rules().is_empty(), "{blank:?} was recorded as a rule");
+        assert!(
+            p.check_set_payload("set system host-name r1").is_err(),
+            "{blank:?} let a change through"
+        );
+    }
+    let one = ConfigPolicy::with_default_floor().allow("system", Match::Subtree, &[Op::Set]);
+    assert_eq!(one.rules().len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Creating a unit, and the empty quoted value
 // ---------------------------------------------------------------------------
@@ -1268,6 +1323,37 @@ fn a_quote_in_the_command_itself_is_refused() {
         .expect("a quote in a pipe's pattern is fine");
 }
 
+/// The refusal of a `'` in the command itself.
+const SINGLE_QUOTE_IN_COMMAND: &str = "a single quote in the command itself — only \" quotes, \
+                                       as in a set payload (denied, fail-closed)";
+
+/// The refusal of a `#` in the command itself.
+const HASH_IN_COMMAND: &str =
+    "a # in the command itself — a command carries no comment (denied, fail-closed)";
+
+/// **A `'` or a `#` in the command itself is refused, under every policy** (0.8.0),
+/// as the set parser refuses a `'` and reads a `#` as a comment: the gate would
+/// judge `'system'` or `#` as the tree.
+#[test]
+fn a_single_quote_or_a_hash_in_the_command_itself_is_refused() {
+    for policy in [
+        ConfigPolicy::with_default_floor(),
+        ConfigPolicy::all_free(Access::Rwd),
+    ] {
+        for (cmd, refusal) in [
+            ("show configuration 'system'", SINGLE_QUOTE_IN_COMMAND),
+            ("show configuration # system", HASH_IN_COMMAND),
+            ("show version#2", HASH_IN_COMMAND),
+        ] {
+            let e = policy.check_command(cmd).expect_err(cmd);
+            assert_eq!(e, refusal, "{cmd}");
+        }
+    }
+    ConfigPolicy::with_default_floor()
+        .check_command("show interfaces | match \"it's #2\"")
+        .expect("a ' and a # inside a quoted pipe pattern are text");
+}
+
 /// **Keywords are compared exactly, as the device reads them.** `SHOW`, `Configuration`
 /// and `| MATCH` used to be folded to lowercase and let through — `SHOW` as a `show`,
 /// `show Configuration system` through the read gate — and a command grant matched
@@ -1303,6 +1389,44 @@ fn keywords_are_compared_exactly_as_the_device_reads_them() {
     // Arguments keep their case: names on the device are case-sensitive.
     p.check_command("show route table VRF-A | match 10.0.0.0")
         .unwrap();
+}
+
+/// **A word the command gate echoes is redacted** (0.8.0), as the set parser
+/// redacts an unknown verb: the first word of a command, or a pipe's name, can be
+/// a secret pasted in the wrong place. A plain word is still named.
+#[test]
+fn a_word_the_command_gate_echoes_is_redacted() {
+    let secret = "$9$hunter2secret";
+    for (policy, cmd, refusal) in [
+        (
+            ConfigPolicy::with_default_floor(),
+            format!("{secret} x"),
+            "outside the rule set",
+        ),
+        (
+            ConfigPolicy::with_default_floor(),
+            format!("{secret} | count"),
+            "takes none",
+        ),
+        (
+            ConfigPolicy::read_only(),
+            format!("{secret} x"),
+            "is refused whatever is granted",
+        ),
+        (
+            ConfigPolicy::with_default_floor(),
+            format!("show version | {secret}"),
+            "is not a read-only filter",
+        ),
+    ] {
+        let e = policy.check_command(&cmd).expect_err(&cmd);
+        assert!(e.contains(refusal), "{cmd}: {e}");
+        assert!(!e.contains("hunter2secret"), "the secret leaked: {e}");
+    }
+    let e = ConfigPolicy::with_default_floor()
+        .check_command("frobnicate x")
+        .unwrap_err();
+    assert!(e.contains("(got `frobnicate`)"), "{e}");
 }
 
 /// **A rollback is a read of the whole configuration**, sensitive trees included, so
@@ -1424,12 +1548,42 @@ fn system_rollback_in_another_case_is_refused_naming_the_word() {
 }
 
 /// **`show SYSTEM uptime` is an ordinary `show`**: the case rule for `system` holds
-/// only where the next word makes the command a rollback.
+/// only where the next word makes the command a read of a configuration.
 #[test]
-fn system_in_another_case_without_rollback_is_an_ordinary_show() {
+fn system_in_another_case_before_an_ordinary_word_is_an_ordinary_show() {
     ConfigPolicy::with_default_floor()
         .check_command("show SYSTEM uptime")
         .expect("not a configuration read");
+}
+
+/// **`show system configuration …` is a read of the whole configuration** (0.8.0),
+/// as `show system rollback` is, `show system configuration rescue` among them. The
+/// keywords are lowercase only, prefixes too.
+#[test]
+fn show_system_configuration_is_a_read_of_the_whole_configuration() {
+    let p = ConfigPolicy::with_default_floor();
+    for cmd in [
+        "show system configuration rescue",
+        "show sys conf rescue",
+        "show system configuration",
+    ] {
+        let e = p.check_command(cmd).expect_err(cmd);
+        assert!(e.contains("FULL configuration"), "{cmd}: {e}");
+    }
+    for (cmd, written, keyword) in [
+        (
+            "show system CONFIGURATION rescue",
+            "CONFIGURATION",
+            "configuration",
+        ),
+        ("show SYSTEM configuration rescue", "SYSTEM", "system"),
+        ("show Sys Conf rescue", "Sys", "system"),
+    ] {
+        let e = p.check_command(cmd).expect_err(cmd);
+        assert_eq!(e, command_keyword_refusal(written, keyword), "{cmd}");
+    }
+    p.check_command("show system commit")
+        .expect("an ordinary show under system");
 }
 
 /// **The line and paragraph separators refuse a set payload as a control character
@@ -1691,6 +1845,72 @@ fn the_floor_holds_inside_a_logical_system_and_a_tenant() {
     );
 }
 
+/// The floor's refusal of a word taken as a prefix: what the floor says, then
+/// `«<word>» is taken as a prefix of «<tree>»`, for each such word.
+fn prefix_refusal(floor: &str, taken: &str) -> String {
+    format!(
+        "absolute floor: cannot delete the top-level tree {floor} — {taken}, since the device \
+         may read the shorter word as the tree"
+    )
+}
+
+/// **The floor takes a prefix of a protected tree's name as the tree** (0.8.0), at
+/// the top level, for `logical-systems` and `tenants`, and for the tree under a
+/// logical system or tenant: the device may read the shorter word as the tree. A
+/// word that is itself a known top-level tree's name is no prefix, and the rules
+/// that allow compare as written.
+#[test]
+fn the_floor_takes_a_prefix_of_a_protected_tree_as_the_tree() {
+    let node = ConfigPolicy::with_default_floor().allow("*", Match::Node, &[Op::Delete]);
+    let subtree =
+        ConfigPolicy::with_default_floor().allow("*", Match::Subtree, &[Op::Set, Op::Delete]);
+    for (policy, payload, refusal) in [
+        (
+            &node,
+            "delete sys",
+            prefix_refusal("«sys»", "«sys» is taken as a prefix of «system»"),
+        ),
+        // A prefix of several protected names: the first in the list's order.
+        (
+            &node,
+            "delete s",
+            prefix_refusal("«s»", "«s» is taken as a prefix of «system»"),
+        ),
+        (
+            &subtree,
+            "delete logical-sys LS1",
+            prefix_refusal(
+                "«logical-sys LS1»",
+                "«logical-sys» is taken as a prefix of «logical-systems»",
+            ),
+        ),
+        (
+            &subtree,
+            "delete logical-systems LS1 prot",
+            prefix_refusal(
+                "«prot» of «logical-systems LS1»",
+                "«prot» is taken as a prefix of «protocols»",
+            ),
+        ),
+        (
+            &subtree,
+            "delete logical-sys LS1 prot",
+            prefix_refusal(
+                "«prot» of «logical-sys LS1»",
+                "«logical-sys» is taken as a prefix of «logical-systems», and «prot» as a \
+                 prefix of «protocols»",
+            ),
+        ),
+    ] {
+        let e = policy.check_set_payload(payload).expect_err(payload);
+        assert_eq!(e, refusal, "{payload}");
+    }
+    node.check_set_payload("delete routing")
+        .expect("a known tree's own name is no prefix of `routing-options`: the rules judge it");
+    node.check_set_payload("delete event-options")
+        .expect("a full unprotected name, under a rule that allows it");
+}
+
 /// **`wildcard delete` and `replace` take a pattern, and are refused outside
 /// `all_free(Rwd)`** (0.7.0): the filter cannot read what a pattern matches, so
 /// what is deleted is named, path by path.
@@ -1934,6 +2154,28 @@ fn new_takes_a_floor_of_the_callers_own_and_the_rest_of_the_filter_holds() {
     assert!(!bare.secrets_allowed());
 }
 
+/// **All logical systems or all tenants at once cannot be deleted under any floor**
+/// (0.8.0), as one whole logical system cannot: the one-word path is refused under
+/// `ConfigPolicy::new(&[])` too, with a rule that allows it.
+#[test]
+fn all_logical_systems_or_all_tenants_cannot_be_deleted_under_an_empty_floor() {
+    let p = ConfigPolicy::new(&[]).allow("*", Match::Node, &[Op::Delete]);
+    for (payload, tree) in [
+        ("delete logical-systems", "logical-systems"),
+        ("delete tenants", "tenants"),
+        ("deactivate logical-systems", "logical-systems"),
+    ] {
+        let e = p.check_set_payload(payload).expect_err(payload);
+        assert_eq!(
+            e,
+            format!("absolute floor: cannot delete the top-level tree «{tree}»"),
+            "{payload}"
+        );
+    }
+    p.check_set_payload("delete interfaces")
+        .expect("an ordinary tree, under an empty floor and a rule that allows it");
+}
+
 /// **`all_free(Ro)` runs no command beyond `show`, whatever is granted** (0.7.0),
 /// as `read_only` does. It says it allows no change, and let a granted `request`
 /// through all the same. `all_free(Rw)` is as it was: a command beyond `show`
@@ -1967,4 +2209,22 @@ fn a_command_grant_is_a_prefix_of_whole_words() {
         .allow_command("clear bgp neighbor")
         .check_command("clear bgp neighbor 192.0.2.1")
         .expect("a grant covers the words after it");
+}
+
+/// The floor reads a prefix of a protected tree as that tree, but never a word that is
+/// itself a known top-level tree. So a known name that is a strict prefix of a protected
+/// one is a tree the floor does not see by its short form: today there is one, `routing`.
+#[test]
+fn routing_is_the_only_known_tree_that_is_a_prefix_of_a_protected_one() {
+    use netconf::policy::KNOWN_TOP_LEVEL_HIERARCHIES;
+    let short: Vec<&str> = KNOWN_TOP_LEVEL_HIERARCHIES
+        .iter()
+        .copied()
+        .filter(|known| {
+            DEFAULT_PROTECTED_ROOTS
+                .iter()
+                .any(|tree| tree.len() > known.len() && tree.starts_with(known))
+        })
+        .collect();
+    assert_eq!(short, ["routing"]);
 }

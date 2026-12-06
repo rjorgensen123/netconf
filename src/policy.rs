@@ -134,6 +134,22 @@ pub enum Scope {
 enum Pat {
     Lit(String),
     Star,
+    /// The place of the interface name in a [`Scope`] rule under `interfaces`
+    /// (0.8.0): any one word but `interface-range`, `interface-set` and a prefix of
+    /// either, in any case. A range's name is the caller's own word, and a range
+    /// named `unit` would be taken for a unit. It reads back as `*`.
+    InterfaceName,
+}
+
+/// Whether `word` may stand in the place of [`Pat::InterfaceName`]: it is not
+/// `interface-range` or `interface-set`, nor a prefix of either, in any case. An
+/// empty word is a prefix of nothing.
+fn is_interface_name(word: &str) -> bool {
+    let lower = word.to_ascii_lowercase();
+    lower.is_empty()
+        || !["interface-range", "interface-set"]
+            .into_iter()
+            .any(|keyword| keyword.starts_with(lower.as_str()))
 }
 
 /// One allow rule: `WHERE (a pattern plus a match kind) → the permitted WHAT (ops)`.
@@ -152,12 +168,16 @@ pub struct Rule {
 impl Rule {
     /// The path pattern as it was given to [`ConfigPolicy::allow`] (for example
     /// `"interfaces * unit *"`).
+    ///
+    /// A rule of [`Scope::LogicalUnits`] or [`Scope::InterfaceDescriptions`] shows the
+    /// place of the interface name as `*`, where it matches neither `interface-range`
+    /// nor `interface-set` (0.8.0) — see [`ConfigPolicy::grant`].
     pub fn pattern(&self) -> String {
         self.pattern
             .iter()
             .map(|p| match p {
                 Pat::Lit(s) => s.as_str(),
-                Pat::Star => "*",
+                Pat::Star | Pat::InterfaceName => "*",
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -238,10 +258,73 @@ fn nested_keyword_refusal(path: &[String]) -> Option<String> {
         })
 }
 
+/// A word the floor reads as a protected name (0.8.0): the name, and whether the
+/// word is a shorter prefix of it rather than the name itself.
+#[derive(Debug, Clone, Copy)]
+struct TakenAs<'a> {
+    name: &'a str,
+    by_prefix: bool,
+}
+
+/// How the floor reads `word` against `names` (0.8.0), compared without regard to
+/// ASCII case: as the name it is, or else as the first name in the list's order it
+/// is a non-empty prefix of, since the device may read the shorter word as the tree.
+/// A word that is itself a [`KNOWN_TOP_LEVEL_HIERARCHIES`] name is never a prefix of
+/// another: `routing` is not `routing-options`. It is used on the refusing side only.
+fn taken_as<'a, S: AsRef<str>>(word: &str, names: &'a [S]) -> Option<TakenAs<'a>> {
+    let mut names = names.iter().map(AsRef::as_ref);
+    if let Some(name) = names.clone().find(|n| n.eq_ignore_ascii_case(word)) {
+        return Some(TakenAs {
+            name,
+            by_prefix: false,
+        });
+    }
+    if word.is_empty()
+        || KNOWN_TOP_LEVEL_HIERARCHIES
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(word))
+    {
+        return None;
+    }
+    let lower = word.to_ascii_lowercase();
+    names
+        .find(|n| n.to_ascii_lowercase().starts_with(lower.as_str()))
+        .map(|name| TakenAs {
+            name,
+            by_prefix: true,
+        })
+}
+
+/// What a floor refusal adds when it took a word as a prefix of a protected name
+/// (0.8.0): each such word and the name, and why. Empty when no word was.
+fn prefix_clause(words: &[(&str, TakenAs<'_>)]) -> String {
+    let taken: Vec<String> = words
+        .iter()
+        .filter(|(_, taken)| taken.by_prefix)
+        .enumerate()
+        .map(|(i, (word, taken))| {
+            if i == 0 {
+                format!("«{word}» is taken as a prefix of «{}»", taken.name)
+            } else {
+                format!("and «{word}» as a prefix of «{}»", taken.name)
+            }
+        })
+        .collect();
+    if taken.is_empty() {
+        return String::new();
+    }
+    format!(
+        " — {}, since the device may read the shorter word as the tree",
+        taken.join(", ")
+    )
+}
+
 /// Known top-level `[edit]` hierarchies — the union across the platform range, both
 /// classic Junos and Evo.
 ///
-/// **The policy engine does not consult this.** Enforcement is default-deny, which
+/// **The policy engine consults this for one thing only** (0.8.0): the floor never
+/// takes a word that is one of these names as a prefix of another, so `routing` is
+/// not read as `routing-options`. Enforcement is default-deny, which
 /// refuses an unknown top-level token because no rule permits it, not because the
 /// token is absent from a list. The table is offered to consumers that want to tell
 /// «a hierarchy I did not grant» apart from «a hierarchy that does not exist», for
@@ -592,8 +675,9 @@ impl ConfigPolicy {
     }
 
     /// Check an operational command. By default only `show ...`, unabbreviated, is
-    /// permitted, and `show configuration <tree>`, `show ephemeral-configuration` and
-    /// `show system rollback` are additionally gated by the read grants. Everything
+    /// permitted, and `show configuration <tree>`, `show ephemeral-configuration`,
+    /// `show system rollback` and `show system configuration` are additionally gated
+    /// by the read grants. Everything
     /// else — `request`, `clear`, `restart` and so on — needs an
     /// explicit [`allow_command`](Self::allow_command) grant or `all_free(Rwd)`;
     /// `read_only` refuses it whatever is granted.
@@ -611,6 +695,9 @@ impl ConfigPolicy {
     /// device read them as pipes. A quote belongs in a pipe's pattern and nowhere
     /// else: one in the command itself refuses it (0.5.11), since
     /// `show "configuration" system` is a read of `system` the gate did not see as one.
+    /// A `'` or a `#` outside a string in the command itself refuses it under every
+    /// policy (0.8.0), as the set parser refuses a `'` and reads a `#` as a comment:
+    /// the gate would judge `'system'` or `#` as the tree.
     ///
     /// A command is one line of printable ASCII, tab included (0.5.11). Any other
     /// character refuses it: a control character — a carriage return reaches the
@@ -625,11 +712,17 @@ impl ConfigPolicy {
     /// command grant matches the command's words as written. `SHOW` and `| MATCH`
     /// used to be folded to lowercase and let through. `ephemeral-configuration` with
     /// its `instance` and `merge`, and `system` and `rollback` in `show system
-    /// rollback`, are held to the same rule, their prefixes included (0.8.0).
+    /// rollback`, are held to the same rule, their prefixes included (0.8.0), and so
+    /// are `system` and `configuration` in `show system configuration` (0.8.0).
     ///
     /// `show system rollback …` shows a previous configuration whole, and is a read
     /// of the whole configuration (0.5.11): it needs a read grant on every sensitive
     /// tree, as `show configuration` does — abbreviated too, on the refusal side.
+    /// `show system configuration …`, `show system configuration rescue` among them,
+    /// is held to the same rule (0.8.0).
+    ///
+    /// The first word of a command, and a pipe's name, go into a refusal redacted
+    /// (0.8.0), as the set parser's unknown verb does.
     ///
     /// An ordinary `show` runs under the device user's own authorisation on the box;
     /// this crate does not try to reproduce the device's login class.
@@ -637,7 +730,8 @@ impl ConfigPolicy {
     /// **`all_free(Rwd)` is the access, not the format** (0.7.0). It lifts what a
     /// command may do: any command, any pipe. How a command is written is checked
     /// all the same — one line of printable ASCII, every quote closed, not empty,
-    /// no pipe empty — since a line break in a command is a second command to the
+    /// no pipe empty, no `'` or `#` outside a string in the command itself (0.8.0)
+    /// — since a line break in a command is a second command to the
     /// device, whoever sent it. The check used to return before any of that.
     pub fn check_command(&self, cmd: &str) -> Result<(), String> {
         if self.mode == Mode::AllDeny {
@@ -665,6 +759,29 @@ impl ConfigPolicy {
         if pipes.iter().any(|pipe| pipe.trim().is_empty()) {
             return Err(EMPTY_PIPE.into());
         }
+        // A `'` or a `#` outside a string in the command itself (0.8.0): the set
+        // parser refuses a `'` and reads a `#` as a comment, so the gate would judge a
+        // word it does not read as the parser does — `'system'` for `system`.
+        let mut quoting = Quoting::default();
+        for c in segments[0].chars() {
+            match quoting.read(c) {
+                Read::Outside('\'') => {
+                    return Err(
+                        "a single quote in the command itself — only \" quotes, as in \
+                         a set payload (denied, fail-closed)"
+                            .into(),
+                    );
+                }
+                Read::Outside('#') => {
+                    return Err(
+                        "a # in the command itself — a command carries no comment (denied, \
+                         fail-closed)"
+                            .into(),
+                    );
+                }
+                _ => {}
+            }
+        }
         // What the command may do.
         if self.is_all_free_rwd() {
             return Ok(()); // the all/all rule: deliberate full control
@@ -683,9 +800,13 @@ impl ConfigPolicy {
                      (denied, fail-closed)"
                 ));
             }
+            // The first word goes into the refusals below redacted (0.8.0), as the set
+            // parser's unknown verb does: a secret pasted where the command belongs is
+            // its first word.
+            let echoed = crate::redact::redact_secrets(first);
             if !pipes.is_empty() {
                 return Err(format!(
-                    "a pipe (`|`) is only valid on `show` — `{first}` takes none \
+                    "a pipe (`|`) is only valid on `show` — `{echoed}` takes none \
                      (denied, fail-closed)"
                 ));
             }
@@ -694,7 +815,7 @@ impl ConfigPolicy {
             // a granted `request` through all the same.
             if matches!(self.mode, Mode::ReadOnly | Mode::AllFree(Access::Ro)) {
                 return Err(format!(
-                    "read-only: only `show ...` is permitted — `{first}` is refused whatever \
+                    "read-only: only `show ...` is permitted — `{echoed}` is refused whatever \
                      is granted (denied, fail-closed)"
                 ));
             }
@@ -714,7 +835,7 @@ impl ConfigPolicy {
             }
             return Err(format!(
                 "operational command outside the rule set: only `show ...` is allowed by \
-                 default (got `{first}`). State-changing commands (request/clear/restart/...) \
+                 default (got `{echoed}`). State-changing commands (request/clear/restart/...) \
                  require an explicit allow_command grant or the deliberate all_free(Rwd)"
             ));
         }
@@ -723,11 +844,11 @@ impl ConfigPolicy {
         }
         // `show configuration <tree>` reads configuration, so the read grants apply.
         // The refusing side is prefix-tolerant («conf» ≙ «configuration») — fail-closed.
-        // The keywords of the three reads below are lowercase, as the device reads
+        // The keywords of the reads below are lowercase, as the device reads
         // them: one in another case, a prefix too, is refused rather than read as an
         // ordinary `show` the device might accept. That holds for `configuration`, and
         // since 0.8.0 for `ephemeral-configuration`, `instance`, `merge`, `system` and
-        // `rollback`.
+        // `rollback`, and for `configuration` after `system`.
         if let Some(second) = toks.get(1) {
             if "configuration".starts_with(second) {
                 let path: Vec<String> = toks[2..].iter().map(|t| t.to_string()).collect();
@@ -776,19 +897,25 @@ impl ConfigPolicy {
             // `show system rollback <n>` shows a previous configuration whole: a read
             // of the whole configuration, sensitive trees included. Prefix-tolerant on
             // the refusal side, as `show conf sys` is: `show sys rollback 1` too.
+            // `show system configuration …`, `rescue` among them, is held to the same
+            // rule (0.8.0).
             if "system".starts_with(second)
-                && toks
-                    .get(2)
-                    .is_some_and(|third| "rollback".starts_with(third))
+                && toks.get(2).is_some_and(|third| {
+                    ["rollback", "configuration"]
+                        .into_iter()
+                        .any(|k| k.starts_with(third))
+                })
             {
                 return self.check_config_read(&[]);
             }
             if "system".starts_with(second.to_ascii_lowercase().as_str())
                 && let Some(third) = toks.get(2)
-                && "rollback".starts_with(third.to_ascii_lowercase().as_str())
+                && let Some(third_keyword) = ["rollback", "configuration"]
+                    .into_iter()
+                    .find(|k| k.starts_with(third.to_ascii_lowercase().as_str()))
             {
                 let (written, keyword) = if "system".starts_with(second) {
-                    (third, "rollback")
+                    (third, third_keyword)
                 } else {
                     (second, "system")
                 };
@@ -918,6 +1045,13 @@ impl ConfigPolicy {
     /// Grant a generic [`Scope`] at a given [`Access`] level. Composable: a consumer
     /// hardcodes its modes as compositions of these. It names *where* in the
     /// configuration, never *why* the caller wants it.
+    ///
+    /// In the rules of [`Scope::LogicalUnits`] and [`Scope::InterfaceDescriptions`],
+    /// the `*` in the place of the interface name matches neither `interface-range`
+    /// nor `interface-set`, nor a prefix of either in any case (0.8.0): a range's
+    /// name is the caller's own word, and a range named `unit` or `description` would
+    /// be taken for an interface's unit or description. A rule written with
+    /// [`allow`](Self::allow) reads its `*` as any word.
     pub fn grant(self, scope: Scope, access: Access) -> Self {
         let ops: &[Op] = match access {
             Access::Ro => return self, // no change grants at all
@@ -933,12 +1067,12 @@ impl ConfigPolicy {
                 // something under it in the same line, and a bare unit was refused
                 // by default-deny.
                 let s = self
-                    .allow("interfaces * unit *", Match::Subtree, ops)
-                    .allow("interfaces * unit *", Match::Node, &[Op::Set]);
+                    .allow_under_interfaces("interfaces * unit *", Match::Subtree, ops)
+                    .allow_under_interfaces("interfaces * unit *", Match::Node, &[Op::Set]);
                 // Rwd also permits deleting the unit node itself, as when
                 // decommissioning one.
                 if access == Access::Rwd {
-                    s.allow("interfaces * unit *", Match::Node, &[Op::Delete])
+                    s.allow_under_interfaces("interfaces * unit *", Match::Node, &[Op::Delete])
                 } else {
                     s
                 }
@@ -947,24 +1081,48 @@ impl ConfigPolicy {
             // token) AND Node (`delete ... description`, the exact node with no
             // value) — otherwise a description could be set but never deleted.
             Scope::InterfaceDescriptions => self
-                .allow("interfaces * description", Match::Subtree, ops)
-                .allow("interfaces * description", Match::Node, ops)
-                .allow("interfaces * unit * description", Match::Subtree, ops)
-                .allow("interfaces * unit * description", Match::Node, ops),
+                .allow_under_interfaces("interfaces * description", Match::Subtree, ops)
+                .allow_under_interfaces("interfaces * description", Match::Node, ops)
+                .allow_under_interfaces("interfaces * unit * description", Match::Subtree, ops)
+                .allow_under_interfaces("interfaces * unit * description", Match::Node, ops),
             // Subtree only, so the protocol node itself is never deleted — only what
             // is below it.
             Scope::Protocols => self.allow("protocols *", Match::Subtree, ops),
         }
     }
 
-    /// Add an allow rule. `pattern` is space-separated tokens, where `*` is a wildcard.
-    /// For example `.allow("interfaces * unit *", Match::Subtree, &[Op::Set, Op::Delete])`.
-    pub fn allow(mut self, pattern: &str, m: Match, ops: &[Op]) -> Self {
+    /// A [`Scope`] rule under `interfaces`, as [`allow`](Self::allow) records one,
+    /// with the `*` after `interfaces` read as [`Pat::InterfaceName`] (0.8.0).
+    fn allow_under_interfaces(mut self, pattern: &str, m: Match, ops: &[Op]) -> Self {
+        let mut pattern = parse_pattern(pattern);
+        if let [Pat::Lit(tree), name @ Pat::Star, ..] = pattern.as_mut_slice()
+            && tree.as_str() == "interfaces"
+        {
+            *name = Pat::InterfaceName;
+        }
         self.rules.push(Rule {
-            pattern: parse_pattern(pattern),
+            pattern,
             m,
             ops: ops.to_vec(),
         });
+        self
+    }
+
+    /// Add an allow rule. `pattern` is space-separated tokens, where `*` is a wildcard.
+    /// For example `.allow("interfaces * unit *", Match::Subtree, &[Op::Set, Op::Delete])`.
+    ///
+    /// An empty or blank pattern records **no** rule (0.8.0), as a blank
+    /// [`allow_command`](Self::allow_command) grants nothing: as [`Match::Subtree`], a
+    /// pattern with no tokens matches every path, and an empty string is what a
+    /// missing configuration value becomes.
+    pub fn allow(mut self, pattern: &str, m: Match, ops: &[Op]) -> Self {
+        if !pattern.trim().is_empty() {
+            self.rules.push(Rule {
+                pattern: parse_pattern(pattern),
+                m,
+                ops: ops.to_vec(),
+            });
+        }
         self
     }
 
@@ -1149,32 +1307,53 @@ impl ConfigPolicy {
         // Under `logical-systems <name>` and `tenants <name>` stands a configuration of
         // the same kind as the top level (0.5.13): the system itself is not deleted —
         // nor emptied with `*` — and what is under it is judged as it would be at the
-        // top level, by the floor and by the rules.
+        // top level, by the floor and by the rules. The one-word `logical-systems` or
+        // `tenants`, all of them at once, is not deleted either (0.8.0), whatever the
+        // list of protected trees holds.
+        //
+        // The floor reads a word as a protected name, or as one it is a prefix of
+        // (0.8.0) — see [`taken_as`] — at the top level, for `logical-systems` and
+        // `tenants`, and for the tree under a nested system. The rules that allow,
+        // below, compare as written.
         let whole = |path: &[String]| path.len() == 1 || (path.len() == 2 && path[1] == "*");
         let floor = |path: &[String]| {
-            c.op == Op::Delete
-                && whole(path)
-                && self
-                    .protected_roots
-                    .iter()
-                    .any(|r| r.eq_ignore_ascii_case(&path[0]))
+            if c.op == Op::Delete && whole(path) {
+                taken_as(&path[0], &self.protected_roots)
+            } else {
+                None
+            }
         };
-        if floor(&c.path) || (nested && c.op == Op::Delete && (inner.is_empty() || inner == ["*"]))
+        let nested_word = c
+            .path
+            .first()
+            .and_then(|w| taken_as(w, NESTED_CONFIGURATIONS));
+        let floor_inner: &[String] = match nested_word {
+            Some(_) => c.path.get(2..).unwrap_or(&[]),
+            None => &[],
+        };
+        let whole_nested = nested_word
+            .filter(|_| c.op == Op::Delete && (floor_inner.is_empty() || floor_inner == ["*"]));
+        if let Some(taken) = floor(&c.path).or(whole_nested) {
+            return Err(Violation {
+                change: c.clone(),
+                reason: format!(
+                    "absolute floor: cannot delete the top-level tree «{}»{}",
+                    c.path[..c.path.len().min(2)].join(" "),
+                    prefix_clause(&[(&c.path[0], taken)])
+                ),
+            });
+        }
+        if let Some(nested_taken) = nested_word
+            && let Some(taken) = floor(floor_inner)
         {
             return Err(Violation {
                 change: c.clone(),
                 reason: format!(
-                    "absolute floor: cannot delete the top-level tree «{}»",
-                    c.path[..c.path.len().min(2)].join(" ")
-                ),
-            });
-        }
-        if nested && floor(inner) {
-            return Err(Violation {
-                change: c.clone(),
-                reason: format!(
-                    "absolute floor: cannot delete the top-level tree «{}» of «{} {}»",
-                    inner[0], c.path[0], c.path[1]
+                    "absolute floor: cannot delete the top-level tree «{}» of «{} {}»{}",
+                    floor_inner[0],
+                    c.path[0],
+                    c.path[1],
+                    prefix_clause(&[(&c.path[0], nested_taken), (&floor_inner[0], taken)])
                 ),
             });
         }
@@ -1320,9 +1499,11 @@ fn check_pipe(pipe: &str) -> Result<(), String> {
         return Err(EMPTY_PIPE.into());
     };
     if !READ_ONLY_PIPES.contains(&name) {
+        // Redacted (0.8.0), as the set parser's unknown verb is.
         return Err(format!(
-            "the pipe `| {name}` is not a read-only filter — a `show` may only be piped through \
+            "the pipe `| {}` is not a read-only filter — a `show` may only be piped through \
              {}, written in lowercase (denied, fail-closed)",
+            crate::redact::redact_secrets(name),
             READ_ONLY_PIPES.join(", ")
         ));
     }
@@ -1361,6 +1542,7 @@ fn parse_pattern(pattern: &str) -> Vec<Pat> {
 fn prefix_matches(pattern: &[Pat], path: &[String]) -> bool {
     pattern.iter().zip(path).all(|(p, tok)| match p {
         Pat::Star => true,
+        Pat::InterfaceName => is_interface_name(tok),
         Pat::Lit(l) => l == tok,
     })
 }
@@ -1383,6 +1565,7 @@ fn matches_pattern_ignoring_case(pattern: &[Pat], m: Match, path: &[String]) -> 
     length_fits
         && pattern.iter().zip(path).all(|(p, tok)| match p {
             Pat::Star => true,
+            Pat::InterfaceName => is_interface_name(tok),
             Pat::Lit(l) => l.eq_ignore_ascii_case(tok),
         })
 }

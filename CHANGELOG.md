@@ -18,6 +18,18 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-06 — A call given up while it waited for its answer (a timeout around it, a `select!` that
   took another branch) left no record, and the next request went out on top of it. The request is
   recorded before it is sent, so every later call is refused, as after any request without an answer.
+- 2026-12-06 — **Breaking for some callers.** The floor. Under `ConfigPolicy::new` with a list that
+  left out `logical-systems` or `tenants`, a rule could allow `delete logical-systems`, all of them
+  at once; it is refused as the deletion of one is. Where the floor refuses, a word that is a prefix
+  of a protected tree's name is read as that tree, since the device may read the shorter word as
+  the tree; a word that is itself a known top-level tree is not.
+- 2026-12-06 — **Breaking for some callers.** The command gate. `show system configuration …` is
+  held to the read grants, as `show system rollback` is. A `'` or a `#` in the command itself is
+  refused under every policy. A word that a refusal echoes is hidden when it looks like a secret.
+- 2026-12-06 — **Breaking for some callers.** The scopes for logical units and for interface
+  descriptions no longer take `interface-range` or `interface-set` for an interface name, so a
+  range named `unit` or `description` is outside them. A blank pattern given to `allow` records no
+  rule; it matched every path.
 
 ### Changed
 

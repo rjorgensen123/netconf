@@ -826,7 +826,8 @@ U+0085 among it.
 
 **The command gate.** A command is checked for two things, in this order. **How it is written** is
 the same for every policy, `all_free(Rwd)` included: one line of printable ASCII and a tab, every
-quote closed, not empty, no pipe empty. **What it may do** is what the policy decides, and what
+quote closed, not empty, no pipe empty, and no `'` or `#` outside a quoted string before the first
+pipe: a set payload refuses a `'` too, and a command carries no comment. **What it may do** is what the policy decides, and what
 `all_free(Rwd)` lifts. Every part of the command is checked, pipes included. Strings are read by the set parser's quoting
 rule (§6): a `|` inside a double-quoted string does not split the command, `\"` inside one is a
 quote that does not close it, and a quote that does not close refuses the command —
@@ -850,7 +851,9 @@ same way. `show system rollback <n>` shows a previous configuration whole and is
 configuration, the two keywords matched as prefixes on the refusal side like
 `configuration` — `show sys rollback 1` too — and refused the same way in another case, the
 refusal naming the first of the two that is not lowercase: `keywords are lowercase, as the device
-reads them: `SYSTEM` is not `system` …`. `show ephemeral-configuration [instance
+reads them: `SYSTEM` is not `system` …`. `show system configuration …`, `show system configuration
+rescue` among them, is held to the same rule, `configuration` matched and refused as `rollback`
+is. `show ephemeral-configuration [instance
 <name>] [merge] [<tree>]` is a configuration read and judged as `show configuration <tree>` is,
 `ephemeral-configuration`, `instance` and `merge` matched as prefixes; each of the three in
 another case, a prefix too, is refused the same way. Any other command needs an `allow_command` grant whose words are the
@@ -861,7 +864,11 @@ empty command is refused.
 The other refusals read: `operational command outside the rule set: only `show ...` is allowed by
 default (got `<word>`) …`; `read-only: only `show ...` is permitted — `<word>` is refused whatever is
 granted (denied, fail-closed)`; `a pipe (`|`) is only valid on `show` — `<word>` takes none (denied,
-fail-closed)`; `the pipe `| <name>` is not a read-only filter …`; `keywords are lowercase, as the
+fail-closed)`; `the pipe `| <name>` is not a read-only filter …` — in these four, `<word>` and
+`<name>` are redacted as the set parser redacts an unknown verb, so they read as written unless
+they look like a secret; `a single quote in the command itself — only " quotes, as in a set
+payload (denied, fail-closed)`; `a # in the command itself — a command carries no
+comment (denied, fail-closed)`; `keywords are lowercase, as the
 device reads them: `<word>` is not `<keyword>` (denied, fail-closed)`, the keyword being
 `configuration`, `ephemeral-configuration`, `instance`, `merge`, `system` or `rollback`; and
 `empty operational
@@ -1011,7 +1018,7 @@ impl ConfigPolicy {
  pub fn all_free(access: Access) -> Self;
  pub const fn all_deny() -> Self; // nothing — what a session without a policy has
  pub fn grant(self, scope: Scope, access: Access) -> Self;
- pub fn allow(self, pattern: &str, m: Match, ops: &[Op]) -> Self;
+ pub fn allow(self, pattern: &str, m: Match, ops: &[Op]) -> Self; // a blank pattern records no rule
  pub fn check(&self, changes: &[Change]) -> Result<(), Violation>; // first violation; sees paths, not verbs
  pub fn check_set_payload(&self, payload: &str) -> Result<(), String>; // a whole set payload, as the session judges it
  // Introspection: netconf ANSWERS what a filter permits —
@@ -1140,7 +1147,9 @@ next, or `wildcard` and a space when there is no next. A word with nothing to re
 A pattern is space-separated tokens; `*` matches any one token, and every other token matches
 **exactly, case included** — Junos names are case-sensitive, and `policy-statement EXPORT` is not
 `export`. `Match::Node` matches a path of the same length; `Match::Subtree` a path **strictly
-longer** than the pattern, with the same prefix. The keywords the filter knows — the verbs,
+longer** than the pattern, with the same prefix. A blank pattern, empty or only whitespace, records
+no rule: as `Match::Subtree`, a pattern with no tokens would match every path, and a blank value is
+what a missing setting becomes. The keywords the filter knows — the verbs,
 `logical-systems` and `tenants`, and a command's keywords — are lowercase; names are compared as
 written. When no rule allows a change and a rule for its operation would match it with case
 ignored — the path as written, or the path under a logical system or a tenant — the refusal names
@@ -1158,6 +1167,12 @@ nothing.
 | `InterfaceDescriptions` | `interfaces * description` and `interfaces * unit * description`, each as Subtree and as Node (ops) |
 | `Protocols` | `protocols *` Subtree (ops) — below a protocol, never the protocol node itself |
 
+In the rules of `LogicalUnits` and `InterfaceDescriptions`, the `*` in the place of the interface
+name matches neither `interface-range` nor `interface-set`, nor a prefix of either in any case: a
+range's name is the caller's own word, and a range named `unit` or `description` would be taken for
+a unit or a description. `Rule::pattern` shows that place as `*`; a rule written with `allow` reads
+its `*` as any token.
+
 `Scope` is `#[non_exhaustive]`: a match on it needs a wildcard arm.
 
 ### The floor
@@ -1173,13 +1188,21 @@ level: the system itself is not deleted, nor emptied with `*`, and what is under
 judged as it would be at the top level, by the floor and by the rules — a rule matches the path
 under the system, or the path as written. A bare `delete <tree>` rips out something that makes the device
 unreachable or unmanageable. The floor compares **case-insensitively**: it is the one
-rule meant to hold on its own, not because default-deny also happens to catch `System`.
+rule meant to hold on its own, not because default-deny also happens to catch `System`. It also
+takes a word that is a prefix of a protected name, in any case, as that name — at the top level,
+for `logical-systems` and `tenants`, and for the tree under a logical system or tenant — since the
+device may read the shorter word as the tree; of several names, the first in the list's order. A
+word that is itself a name in `KNOWN_TOP_LEVEL_HIERARCHIES` is never taken as a prefix:
+`delete routing` is judged by the rules, not as `routing-options`. The rules that allow compare as
+written.
 
 The floor's top-level trees are the list given to `new`, and an empty list protects none of them.
 One refusal does not come from the list: a change of the `Delete` class on a whole logical system
 or tenant — `delete logical-systems <name>` or `delete tenants <name>`, also with a trailing `*` —
 is refused as `absolute floor: cannot delete the top-level tree «logical-systems <name>»` (or
-`tenants`) whatever the list holds, an empty one included. `with_default_floor` and `read_only`
+`tenants`) whatever the list holds, an empty one included. So is one on all of them at once, the
+one-token path `logical-systems` or `tenants`, as `absolute floor: cannot delete the top-level
+tree «logical-systems»` (or `tenants`). `with_default_floor` and `read_only`
 use `DEFAULT_PROTECTED_ROOTS` — verified
 against the Juniper hierarchies for MX/PTX/ACX/SRX:
 `system` · `interfaces` · `chassis` · `vmhost` · `protocols` · `routing-options` ·
@@ -1188,8 +1211,9 @@ against the Juniper hierarchies for MX/PTX/ACX/SRX:
 `bridge-domains` · `access` · and `logical-systems` · `tenants` · `virtual-chassis` ·
 `multi-chassis` · `fabric` · `dynamic-profiles` · `accounting-options`.
 
-`KNOWN_TOP_LEVEL_HIERARCHIES` is **not consulted by the policy**: default-deny refuses an unknown
-top-level token because no rule allows it. The list lets a consumer tell «a tree I did not grant»
+`KNOWN_TOP_LEVEL_HIERARCHIES` is **consulted by the policy for one thing only**: the floor never
+takes one of its names as a prefix of another (above). Default-deny refuses an unknown top-level
+token because no rule allows it. The list lets a consumer tell «a tree I did not grant»
 apart from «a tree that does not exist», and it is the list to show when someone asks which
 hierarchies exist, and to build filters from. `is_known_top_level(token)` looks a token up in it,
 exactly. It is the union across classic Junos and Evo, and the real set varies per device and
@@ -1214,6 +1238,9 @@ release:
   the literal `*` — for a nested system itself, `«logical-systems <name>»`
 - `absolute floor: cannot delete the top-level tree «<tree>» of «logical-systems <name>»` (or
   `tenants`)
+- either of the two floor refusals above followed by `— «<word>» is taken as a prefix of «<tree>»,
+  since the device may read the shorter word as the tree` when the floor took a word as a prefix;
+  with a second such word, `…, and «<word>» as a prefix of «<tree>», …`
 - `default-deny: no rule allows this (op, path)` — followed by `— paths are case-sensitive:
   «<word>» is not «<literal>», which a rule allows` when a rule would allow the path in another
   case, unless the path or the rule holds what the redaction would hide; `<word>` is the path's

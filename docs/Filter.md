@@ -79,6 +79,9 @@ same time.
 is a rule that allows set and delete strictly below every logical unit, and
 [Usage](Usage.md#building-a-policy) shows it in a policy.
 
+A blank pattern, empty or only whitespace, records no rule: as `Match::Subtree`, a pattern with
+no words would match every path, and a blank value is what a missing setting becomes.
+
 ### Ready-made scopes
 
 You do not need to write paths for the common cases. `grant(scope, access)` adds the rules for a
@@ -89,6 +92,11 @@ named place:
 | `LogicalUnits` | `interfaces * unit *` and everything below it. A bare unit can be created; with `Rwd` the unit itself can be deleted too |
 | `InterfaceDescriptions` | `interfaces * description` and `interfaces * unit * description` — set and, with `Rwd`, delete |
 | `Protocols` | everything below `protocols *` — never the protocol node itself, which other services share |
+
+In `LogicalUnits` and `InterfaceDescriptions`, the `*` in the place of the interface name matches
+neither `interface-range` nor `interface-set`, nor a prefix of either in any case: a range's name is
+the caller's own word, and a range named `unit` or `description` would be taken for a unit or a
+description. A rule written with `allow` reads its `*` as any word.
 
 | `Access` | Grants |
 |---|---|
@@ -141,6 +149,13 @@ the like are refused — in any case, `delete System` too — and so are `deacti
 `wildcard delete <tree> *` of the tree. The floor exists because precisely those commands make a
 box unreachable or unmanageable in one second.
 
+A word that is a prefix of a protected tree's name is taken as that tree, since the device may read
+the shorter word as the tree: `delete sys` is refused as `delete system` is, and so are
+`delete logical-sys LS1` and `delete logical-systems LS1 prot`. A word that is itself the name of a
+known top-level tree, in the public constant `netconf::policy::KNOWN_TOP_LEVEL_HIERARCHIES`, is no
+prefix: `delete routing` is judged by the rules, not as `routing-options`. The rules that allow
+compare as written.
+
 The protected trees are the public constant `netconf::policy::DEFAULT_PROTECTED_ROOTS`:
 
 `system`, `interfaces`, `chassis`, `vmhost`, `protocols`, `routing-options`, `routing-instances`,
@@ -153,7 +168,8 @@ The protected trees are the public constant `netconf::policy::DEFAULT_PROTECTED_
 `logical-systems <name>` and `tenants <name>`, the system itself cannot be deleted or emptied with
 `*`, and what stands under it is judged as it would be at the top level — by the floor, by the
 rules and by the read grants. `delete logical-systems LS1 protocols` is refused as
-`delete protocols` is.
+`delete protocols` is. Nor can all of them go at once: `delete logical-systems` and
+`delete tenants` are refused too.
 
 **Note what the floor is *not*:**
 
@@ -169,7 +185,7 @@ unmanageable is hard-blocked. The rest is kept safe by everything else being den
 `all_free` has no floor: it is the deliberate choice of full control, with the filter off.
 `ConfigPolicy::new` with an empty list protects no top-level tree; there the rules decide what
 may be deleted. One refusal stays under every policy but `all_free`: deleting a whole logical
-system or a whole tenant.
+system or a whole tenant, or all of them at once.
 
 ## What the filter can read
 
@@ -278,6 +294,9 @@ Where the gate applies:
 - **`show system rollback <n>`** shows a previous configuration whole, and is a read of the whole
   configuration. Its two keywords are lowercase only: in another case, abbreviated too, as in
   `show SYSTEM rollback 1`, they refuse the command.
+- **`show system configuration …`**, `show system configuration rescue` among them, is a read of
+  the whole configuration too, and its two keywords are held to the same rule:
+  `show system CONFIGURATION rescue` refuses the command.
 
 Under `all_free` every read is open.
 
@@ -292,7 +311,8 @@ such a grant, and [Usage](Usage.md#building-a-policy) shows it in a policy.
 A grant is a prefix of whole words, compared as written. An empty grant grants nothing.
 `read_only` and `all_free(Ro)` refuse every command but `show` whatever is granted; under
 `all_free(Rw)` a command beyond `show` needs its grant; `all_free(Rwd)` runs every
-command that is written as one: on one line, in printable ASCII, with its quotes closed. That
+command that is written as one: on one line, in printable ASCII, with its quotes closed and no `'`
+or `#` outside them before the first pipe. That
 policy is the access, not the format — a line break in a command is a second command to the
 device, whoever sent it.
 
@@ -306,6 +326,10 @@ What a command must look like:
   read as the configuration read it is (above).
 - **Quotes only in a pipe's pattern**, as in `| match "ge|xe"`. A `|` inside a quoted string does not
   split the command, and a quote that does not close refuses it.
+- **No `'` and no `#` before the first pipe**, outside a quoted string, under every policy,
+  `all_free(Rwd)` included. The set parser refuses a `'` and reads a `#` as the start of a
+  comment, and the gate would judge `show configuration 'system'` as a read of `'system'`. Inside a
+  quoted pipe pattern both are text: `| match "it's #2"`.
 - **Pipes only on `show`, and only read-only ones:** `compare`, `count`, `display`, `except`, `find`,
   `last`, `match`, `no-more`, `resolve`, `trim` — lowercase, the public constant
   `netconf::policy::READ_ONLY_PIPES`. `save`, `append` and `tee` write files on the device,
