@@ -89,7 +89,7 @@ tokio, which is what the offline tests use:
 ```toml
 [dependencies]
 netconf = { version = "0.8.0-rc4", features = ["russh-transport"] }
-krypto  = "0.10.0-rc2"   # for the password
+krypto  = "0.10.0-rc3"   # for the password
 ```
 
 Connect over SSH with a pinned host key, bind a policy, read, and close:

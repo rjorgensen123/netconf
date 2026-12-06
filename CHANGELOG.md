@@ -7,7 +7,7 @@ Every notable change to this crate is recorded here. The format follows
 > **Note:** before 1.0 the API can change between minor versions. `docs/API.md` names the
 > version its contract applies from, and that number moves only when the public surface does.
 
-## [0.8.0-rc4]
+## [0.8.0-rc4] — 2026-12-06
 
 ### Security
 
@@ -80,6 +80,9 @@ Every notable change to this crate is recorded here. The format follows
   `commit` leaves out, and the example for the mock transport in the guide. `describe()` says that
   `all_free` still filters the device's stderr, and that a whole logical system or tenant cannot be
   deleted under any list.
+- 2026-12-06 — The crate requires krypto 0.10.0-rc3, so a caller asks for `krypto = "0.10.0-rc3"`;
+  0.8.0-rc3 named 0.10.0-rc2. What netconf uses from krypto is unchanged in it. The lockfile has
+  memchr 2.8.4.
 - 2026-12-06 — Each document of the specification carries its spec version, its date and the
   version of netconf it applies from, and ends with a revision history.
 - 2026-12-06 — The headings of 0.8.0-rc1, 0.8.0-rc2 and 0.8.0-rc3 carry the dates they were
