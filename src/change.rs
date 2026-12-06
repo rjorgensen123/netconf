@@ -223,8 +223,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
     ///
     /// On a session that keeps the record of a confirmed commit — see
     /// [`confirmed_commit`](Self::confirmed_commit) — the commit is withheld as
-    /// [`ChangedSinceConfirmed`](NetconfError::ChangedSinceConfirmed): the approved
-    /// change is itself a change in the candidate.
+    /// [`ChangedSinceConfirmed`](NetconfError::ChangedSinceConfirmed) when the
+    /// approved change changes the candidate. A change whose diff is empty is
+    /// committed while the device's last commit is still the session's own, and
+    /// that commit confirms the pending one.
     ///
     /// **The comment is checked before anything is sent** (0.7.0), by the rule
     /// [`commit`](Self::commit) holds it to: one line of printable ASCII and a tab,

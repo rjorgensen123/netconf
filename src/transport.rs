@@ -480,9 +480,12 @@ fn check_custom_list(
 ///    `session-ttl`, whatever the activity, so no request is sent or answered after
 ///    it; in `RusshTransport`, a read after the device's EOF gives the close outcome
 ///    instead, and `close` still sends its EOF and disconnect when they go at once.
-///    The connection ends when `close` sends its disconnect; after a disconnect that
-///    could not be sent in time, for a session that is dropped, and for one held and
-///    left unused, the SSH layer ends it once `total` has passed without traffic.
+///    The connection ends when `close` sends its disconnect. For a session that is
+///    dropped it ends at once, without a disconnect message, as the SSH layer stops
+///    and shuts it down. For one dropped while a key exchange is running or data is
+///    waiting to go out, after a disconnect that could not be sent in time, and for
+///    a session held and left unused, the SSH layer ends it once `total` has passed
+///    without traffic.
 /// 2. **`total` — THIS session's TTL.** The consumer saying how long this particular
 ///    task may live. Many small tasks need very little; seconds are allowed. It must
 ///    fall within the ceiling.

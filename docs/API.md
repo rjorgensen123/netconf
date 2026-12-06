@@ -22,7 +22,8 @@ Two normative rules bind whoever *changes* the surface:
   a secret the crate can recognize**, and no log event carries configuration or diff content.
   **Data the consumer asked for goes out with the device's secrets redacted** —
   `get_configuration`, `command`, `compare`, `PreparedChange::diff` and the raw `rpc` reply alike —
-  unless the policy has `allow_secrets` or is `all_free`; `redact` (§7) is that filter, and the
+  unless the policy has `allow_secrets` or is `all_free` (`all_deny` redacts even then, §7);
+  `redact` (§7) is that filter, and the
   drift guard compares like with like, since a fresh diff under the same policy reads the same
   way. **What the device said goes with every answer, an error included**: an error
   carries the device's content — the diff, the reply, the bytes, what it said over SSH — in fields
@@ -55,7 +56,8 @@ pub const VERSION: &str;  // the crate version (mirrors Cargo.toml); the anchor 
 
 pub mod change; pub mod error; pub mod framing; pub mod junos;
 pub mod mock; pub mod policy; pub mod redact; pub mod rpc;
-pub mod russh_transport; pub mod session; pub mod transport;
+#[cfg(feature = "russh-transport")] pub mod russh_transport;
+pub mod session; pub mod transport;
 
 pub use change::PreparedChange;
 pub use error::{DeviceError, NetconfError, TransportError};
@@ -108,7 +110,8 @@ pub trait NetconfTransport: Send + Sized {
 ```
 
 The trait is declared with `#[async_trait]` (the `async-trait` crate), so an implementation outside
-the crate is written `#[async_trait::async_trait] impl NetconfTransport for …`. `recv` hands back
+the crate is written `#[async_trait::async_trait] impl NetconfTransport for …`. `Bytes` is
+`bytes::Bytes`, of the crate `bytes` 1. `recv` hands back
 pieces of any size; `Decoder` (§3) puts them together. `RusshTransport` skips an empty SSH data
 message and logs it as `ssh_empty_data`: it is not read as a close. A transport outside the crate
 that returns a `Timeout` fills `limit` with the limit that ran out and `during` with what it was
@@ -182,9 +185,11 @@ transport's. `close()` reports a `Timeout` like any request, in `CloseFailed`.
   `MIN_CEILING`..=`MAX_CEILING`). Once a session's deadline is reached, every further send and
   read is refused as `session-ttl`, whatever the activity, so no request is sent or answered
   after it; a read after the device's EOF gives the close outcome instead (§9). The connection
-  ends when `close` sends its disconnect; after a disconnect that could not be sent in time, for a
-  session that is dropped, and for one held and left unused, the SSH layer ends it once `total`
-  has passed without traffic.
+  ends when `close` sends its disconnect. For a session that is dropped it ends at once, without a
+  disconnect message, as the SSH layer stops and shuts it down. For one dropped while a key
+  exchange is running or data is waiting to go out, after a disconnect that could not be sent in
+  time, and for a session held and left unused, the SSH layer ends it once `total` has passed
+  without traffic.
 - **`total` — THIS session's TTL.** Your per-task message about how long this particular
   session gets to live: **≥ 1 s and ≤ the ceiling**. Small tasks do not need long lives; a
   sequence that must span a commit-confirmed window needs more.
@@ -197,8 +202,10 @@ transport's. `close()` reports a `Timeout` like any request, in `CloseFailed`.
 - Values outside the frames are **rejected at connect** by the transport (`validate`,
   fail-closed, as `Transport(InvalidOptions)` with a message that says what was given and what
   the range is; for a zero `connect` or `per_rpc`, what was given and why it cannot work)
-  — nothing is silently clamped. Each duration in the message is written as `Duration` writes
-  itself, so it reads as the value given: `Timeouts::total is 500ms — …` (0.8.0).
+  — nothing is silently clamped. In the messages for `max_total`, `total` and `per_commit`, each
+  duration is written as `Duration` writes itself, so it reads as the value given:
+  `Timeouts::total is 500ms — …` (0.8.0); those for a zero `connect` and `per_rpc` say `0s` as
+  fixed text.
 - `connect` (30 s default) bounds establishment as a whole, counted from when the connection is
   started — the same moment as the TTL clock — and never past the session deadline:
   the TCP connection, the SSH handshake and host key check, authentication, opening the channel
@@ -328,7 +335,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
  pub async fn close(self) -> Result<SessionEnd, NetconfError>; // the warnings it held and what the device said over SSH; a failure is CloseFailed
  pub fn hello(&self) -> String; // the device's <hello>, whole, secrets redacted
  pub fn capabilities(&self) -> &[String]; // made printable
- pub fn session_id(&self) -> Option<u64>;   // the device's <session-id> from hello; None when absent or not a number as RFC 6241 writes one
+ pub fn session_id(&self) -> Option<u64>;   // the device's <session-id> from hello, its text alone; None when absent or not a number as RFC 6241 writes one
  pub fn take_warnings(&mut self) -> Vec<DeviceError>; // warnings from replies that succeeded
  pub fn take_stderr(&mut self) -> Option<String>; // what the device wrote on the subsystem's stderr, not handed over yet (§8)
  pub fn unanswered(&self) -> Option<String>; // the request that got no answer, in words; Some = the session sends nothing more
@@ -409,8 +416,9 @@ stands. When none of the content has come, `partial` is the bytes as they arrive
 transport build their errors without a policy to hand; the session passes each one through the
 policy's filter before it reaches the caller, exactly as it passes a reply: `received`, `partial`,
 the diffs, what the device said over SSH and the text of an `Io` error come with the device's
-secrets redacted unless the policy has `allow_secrets` or is `all_free`. What the device wrote on
-stderr is the exception: the transport redacts it, whatever the policy (§8). During `connect` and
+secrets redacted unless the policy has `allow_secrets` or is `all_free` — `all_deny` redacts even
+with `allow_secrets` (§7). What the device wrote on stderr is the exception: the transport redacts
+it, whatever the policy (§8). During `connect` and
 `establish` no policy is bound yet, so they are redacted. Bytes that are not part of valid UTF-8
 are written as `\xNN`, so nothing the device sent is lost on the way.
 
@@ -461,7 +469,8 @@ An `<rpc-error>` becomes `Device` (§8): the first error of the reply, carrying 
  Warnings alone do not fail the call; they are kept for `take_warnings()`.
 
 **The reply goes out with the device's secrets redacted**, each replaced by `REDACTED`
-(§7), unless the session's policy has `allow_secrets` or is `all_free`. This is the one place
+(§7), unless the session's policy has `allow_secrets` or is `all_free` — `all_deny` redacts even
+with `allow_secrets` (§7). This is the one place
 every reply passes, so it holds for the typed helpers and for raw `rpc()` alike; a session with no
 policy bound has nothing that lets a secret out.
 
@@ -500,7 +509,10 @@ close-session and closing the transport fail, `error` is `CleanupFailed` with th
 **`hello()`** returns the device's `<hello>` whole, as it sent it, with its secrets
 redacted unless the policy lets them through. The session reads the capabilities — one in CDATA
 too — and the session id out of it; the rest is here, such as the comments where Junos writes
-the login's user and class. A session id that is not a number reads as `None`.
+the login's user and class. A session id that is not a number reads as `None`. Unlike the
+capabilities, the session id is read from the text of its element only: a character reference or
+CDATA in it is not read, so `<session-id>1&#50;</session-id>` reads as 1, and one in CDATA as
+`None`.
 
 **`transport()`** gives read access to the transport, so the consumer can ask about
 things the NETCONF layer does not know — first and foremost which host key SSH actually saw.
@@ -567,6 +579,8 @@ The device may have carried the request out. Whether the device answers at all i
 
 ```rust
 pub enum Framing { Eom, Chunked }
+// EOM, DEFAULT_MAX_MESSAGE, MAX_CHUNKS and encode are in netconf::framing,
+// not re-exported at the root.
 pub const EOM: &[u8] = b"]]>]]>";
 pub const DEFAULT_MAX_MESSAGE: usize = 64 * 1024 * 1024;
 pub const MAX_CHUNKS: usize = 1024 * 1024; // the most chunks one message may come in
@@ -653,6 +667,7 @@ impl CommitRecord {
  pub fn seconds(&self) -> Option<&str>;
  pub fn log(&self) -> Option<&str>;
 }
+// MAX_COMMIT_COMMENT is in netconf::junos, not re-exported at the root.
 pub const MAX_COMMIT_COMMENT: usize = 512; // the most characters a commit comment may hold — one line of printable ASCII and a tab
 
 impl<T: NetconfTransport> NetconfSession<T> {
@@ -709,8 +724,9 @@ candidate still is what was seen.
 when it can tell that it is its own: it is the one new entry above what was the device's last
 commit before, and the device has it under the user the session is logged in as (a session made
 with `establish` knows no user, and goes by the first alone). Otherwise the error is
-`CommittedThenFailed`: ``the confirmed commit is live, and the session cannot tell which commit in
-the device's history is its own: <why>. The last commit before it: <entry>. The last commit now:
+`CommittedThenFailed`, and its inner error is a `Protocol` with the text ``the confirmed commit is
+live, and the session cannot tell which commit in the device's history is its own: <why>. The last
+commit before it: <entry>. The last commit now:
 <entry>. Nothing is recorded for it, so the commit that confirms it is not checked against it; a
 record an earlier `commit_confirmed` on this session left stays``. The next `commit` is checked
 against that record; with none, the commit that confirms is not checked. A history that
@@ -901,7 +917,7 @@ fail-closed)`; `the pipe `| <name>` is not a read-only filter …` — in these 
 they look like a secret; `a single quote in the command itself — only " quotes, as in a set
 payload (denied, fail-closed)`; `a # in the command itself — a command carries no
 comment (denied, fail-closed)`; `keywords are lowercase, as the
-device reads them: `<word>` is not `<keyword>` (denied, fail-closed)`, the keyword being
+device reads them: `<word>` is not `<keyword>` (denied, fail-closed)`, the keyword being `show`,
 `configuration`, `ephemeral-configuration`, `instance`, `merge`, `system` or `rollback`; and
 `empty operational
 command`. Under `all_deny` a session refuses with its own text (§2), and `all-deny: nothing is
@@ -976,9 +992,10 @@ the device — discards the candidate and unlocks before the error is returned, 
 left locked with an unreviewed candidate. A request that got no answer — a timeout, a broken
 connection, a call given up while it waits — is the exception: the session sends nothing more (§2),
 so no cleanup goes out, and closing the session is what ends the lock. On a session that keeps the
-record of a confirmed commit (§4), the commit is withheld as `ChangedSinceConfirmed` — the approved
-change is itself a change in the candidate — and, as after any failure before the commit, the
-candidate is discarded and the lock released.
+record of a confirmed commit (§4), the commit is withheld as `ChangedSinceConfirmed` when the
+approved change changes the candidate, and, as after any failure before the commit, the candidate
+is discarded and the lock released. A change whose diff is empty is committed while the device's last
+commit is still the session's own, and that commit confirms the pending one.
 
 **The lock is the session's own.** The candidate is shared by everyone on the device, and a
 discard empties it whole. The session remembers whether it holds the lock — `lock` sets it,
@@ -1015,7 +1032,8 @@ fail, the error is `CleanupFailed`: the discard's error, with `[("unlock", <erro
 across a restart hashes `diff` with something it trusts.
 
 > **`diff` is the diff as the policy let it through**: the device's secrets redacted,
-> each replaced by `REDACTED` (§7), unless the policy has `allow_secrets` or is `all_free`. The
+> each replaced by `REDACTED` (§7), unless the policy has `allow_secrets` or is `all_free`
+> (`all_deny` redacts even then). The
 > drift comparison runs on the raw diff behind it. Only under a policy that lets
 > secrets through is `redacted_diff()` a different string — then it is the one to **store and
 > show**, and `has_secrets()` is true. `PreparedChange` has a
@@ -1041,6 +1059,9 @@ pub enum Scope { LogicalUnits, InterfaceDescriptions, Protocols } // #[non_exhau
 
 pub struct Change { pub op: Op, pub path: Vec<String> }
 pub struct Violation { pub change: Change, pub reason: String }
+// Rule, SENSITIVE_READ_ROOTS, READ_ONLY_PIPES, DEFAULT_PROTECTED_ROOTS, KNOWN_TOP_LEVEL_HIERARCHIES,
+// is_known_top_level, verb_class and parse_set_payload are in netconf::policy, not re-exported at
+// the root.
 pub struct Rule; // readable: see below
 impl Rule {
  pub fn pattern(&self) -> String; // e.g. "interfaces * unit *"
@@ -1280,7 +1301,10 @@ release:
   `tenants`)
 - either of the two floor refusals above followed by `— «<word>» is taken as a prefix of «<tree>»,
   since the device may read the shorter word as the tree` when the floor took a word as a prefix;
-  with a second such word, `…, and «<word>» as a prefix of «<tree>», …`
+  with a second such word, `…, and «<word>» as a prefix of «<tree>», …`. The floor refusal's own
+  «…» then holds the words of the path as written, not the protected name: `delete sys` gives
+  `absolute floor: cannot delete the top-level tree «sys» — «sys» is taken as a prefix of
+  «system», since the device may read the shorter word as the tree`
 - `default-deny: no rule allows this (op, path)` — followed by `— paths are case-sensitive:
   «<word>» is not «<literal>», which a rule allows` when a rule would allow the path in another
   case, unless the path or the rule holds what the redaction would hide; `<word>` is the path's
@@ -1835,7 +1859,7 @@ What a failure becomes (classified by russh's error types, not its message text)
 | no common algorithm | `Negotiation { offered }` — what the device announced |
 | key exchange failed otherwise | `Negotiation { offered: [] }` |
 | the password was not accepted — also when the device named no method, or only methods russh does not know, and russh then ended the connection (0.8.0) | `AuthRejected { username, remaining_methods, partial_success }`, `remaining_methods` empty in the second case |
-| the connection ended during the login for another reason — a reset, a disconnect message from the device, russh ending it on another error — or before the device answered the subsystem request with no EOF or close of the channel first (0.8.0) | `Closed { detail: "the SSH connection failed: <russh's text>", ssh, .. }` when russh ended it on an error; otherwise `Closed { ssh, .. }` with `detail` `the SSH connection ended during the login` or `the SSH connection ended while waiting for the netconf subsystem`, or `Io` with that text when the device said nothing. `ssh` carries what the device said — its disconnect message, and at the subsystem what it wrote on stderr. Nothing is logged for it |
+| the connection ended during the login for another reason — a reset, a disconnect message from the device, russh ending it on another error — once russh had taken the login request, or before the device answered the subsystem request with no EOF or close of the channel first (0.8.0) | `Closed { detail: "the SSH connection failed: <russh's text>", ssh, .. }` when russh ended it on an error; otherwise `Closed { ssh, .. }` with `detail` `the SSH connection ended during the login` or `the SSH connection ended while waiting for the netconf subsystem`, or `Io` with that text when the device said nothing. `ssh` carries what the device said — its disconnect message, and at the subsystem what it wrote on stderr. Nothing is logged for it. A connection that ended before russh could take the login request is a login that failed, below: russh's own text, in `Closed` when the device had said something and in `Io` when it had not |
 | the device refused the `netconf` subsystem, or sent EOF or closed the channel before answering, whatever it did to the connection after | `SubsystemUnavailable { stderr, ssh }` |
 | the device closed the subsystem after writing to stderr, or after saying something over SSH | `Closed { detail, ssh, .. }`, `ssh.stderr` carrying the stderr text, redacted |
 | the device closed the subsystem and said nothing | an empty read; the session makes it `Closed` *(§2)* |
@@ -1983,7 +2007,7 @@ panics on malformed input.
 ### `netconf::mock` — hardware-free protocol tests
 
 ```rust
-pub type SentLog = Arc<Mutex<Vec<u8>>>;
+pub type SentLog = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
 pub struct MockTransport;
 impl MockTransport {
  pub fn new(chunks: Vec<Vec<u8>>) -> Self;
@@ -2027,5 +2051,6 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
   `<rpc-error><authentication-key>…</authentication-key></rpc-error>` — is not redacted there, as it
   is in a reply; a secret it knows by its form or by a statement written as text is.
 - A password in a URL is found by reading from `://` to the `@` before the host, and that reading
-  stops at a `;`, a `,` or a `'`. A password that holds one of them is not redacted.
+  stops at a space, an ASCII control character, `/`, `?`, `#`, `;`, `,`, `'`, `"`, `<`, `>`, `{`
+  or `}`. A password that holds one of them is not redacted.
 

@@ -80,6 +80,9 @@ Every notable change to this crate is recorded here. The format follows
   `commit` leaves out, and the example for the mock transport in the guide. `describe()` says that
   `all_free` still filters the device's stderr, and that a whole logical system or tenant cannot be
   deleted under any list.
+- 2026-12-06 — `docs/API.md` is checked against the code both ways again, and corrected in twelve
+  places, most of them sentences written for this version. The public surface is unchanged since
+  0.8.0-rc3, so the contract still applies from there.
 
 ## [0.8.0-rc3]
 
