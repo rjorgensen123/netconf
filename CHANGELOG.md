@@ -41,6 +41,11 @@ Every notable change to this crate is recorded here. The format follows
   A second element, text, a CDATA section or a reference outside the root element refuses a reply
   and a hello, and a byte order mark refuses a reply. A chunk size is refused at its eleventh
   digit. A raw `rpc` whose attribute value holds `<` is not one request.
+- 2026-12-06 — The secret filter read some input in time that grew with the square of its length,
+  after every time limit had stopped: a reply of `<` repeated, or elements nested deep over many
+  lines, could hold a call for hours. Its time grows with the input now, and what it returns is
+  unchanged. `docs/API.md` names one more known limit: a password in a URL that holds `;`, `,` or
+  `'` is not redacted.
 - 2026-12-06 — The language tags and the signal name a device sends over SSH pass the filter, as
   the texts beside them do. `docs/API.md` names one more known limit of the secret filter: a secret
   known only by the name of its element is not hidden inside a device's error.

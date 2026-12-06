@@ -688,11 +688,17 @@ impl Redactor {
         })
     }
 
-    /// Whether the element `name`, under `parent`, is a secret statement.
+    /// Whether the element `name`, under `parent`, is a secret statement. The name is
+    /// read in lowercase, a byte at a time and no further than a statement name goes,
+    /// so a long one costs no more than a short one (0.8.0).
     fn secret_element(&self, name: &str, parent: Option<&str>) -> bool {
-        let name = name.to_ascii_lowercase();
         SECRETS.iter().any(|s| {
-            s.name == name && (s.after.is_empty() || parent.is_some_and(|p| s.parent.contains(&p)))
+            s.name.len() == name.len()
+                && name
+                    .bytes()
+                    .map(|c| c.to_ascii_lowercase())
+                    .eq(s.name.bytes())
+                && (s.after.is_empty() || parent.is_some_and(|p| s.parent.contains(&p)))
         })
     }
 
@@ -725,6 +731,7 @@ impl Redactor {
             next_close[k] = if close { Some(k) } else { next_close[k + 1] };
         }
         let find_close = |from: usize| next_close[from];
+        let names = LooseNames::of(line);
         let mut i = 0usize;
         while i < b.len() {
             if is(i, b'<')
@@ -739,26 +746,25 @@ impl Redactor {
                 // element carrying an attribute — and Junos annotates freely,
                 // so `<authentication-key junos:changed="changed">` walked
                 // straight through with its value intact.
-                let name = raw.split_whitespace().next().unwrap_or("");
-                if !name.is_empty() && !raw.ends_with('/') {
-                    let local = name.rsplit(':').next().unwrap_or(name);
-                    if el.secret(local, i) {
-                        if let Some(close) = find_close(gt + 1) {
-                            if close > gt + 1 {
-                                out.push(gt + 1..close);
-                            }
-                            i = close;
-                            continue;
+                if let Some(local) = names.first_word(i + 1, gt)
+                    && !raw.ends_with('/')
+                    && el.secret(local, i)
+                {
+                    if let Some(close) = find_close(gt + 1) {
+                        if close > gt + 1 {
+                            out.push(gt + 1..close);
                         }
-                        // Not closed on this line. The following lines are carried
-                        // as value (`unclosed_secret_openers`), and so is
-                        // whatever already follows the tag here — that part used
-                        // to go out as it was.
-                        if !line[gt + 1..].trim().is_empty() {
-                            out.push(gt + 1..line.len());
-                        }
-                        return out;
+                        i = close;
+                        continue;
                     }
+                    // Not closed on this line. The following lines are carried
+                    // as value (`unclosed_secret_openers`), and so is
+                    // whatever already follows the tag here — that part used
+                    // to go out as it was.
+                    if !line[gt + 1..].trim().is_empty() {
+                        out.push(gt + 1..line.len());
+                    }
+                    return out;
                 }
             }
             i += utf8_len(b[i]);
@@ -1773,22 +1779,108 @@ fn url_password_ranges(s: &str) -> Vec<std::ops::Range<usize>> {
 
 /// Where the first closing tag of the element `tag` (a local name) begins.
 fn closing_tag(line: &str, tag: &str) -> Option<usize> {
-    line.match_indices("</")
-        .find(|(i, _)| closing_local_name(&line[*i..]).is_some_and(|n| n == tag))
+    closing_tags(line)
+        .into_iter()
+        .find(|&(_, n)| n == tag)
         .map(|(i, _)| i)
 }
 
-/// The local element name of a closing tag at the start of `s`, with any namespace
-/// prefix removed: `</nc:authentication-key>` names `authentication-key`. Returns
-/// `None` if `s` does not begin a well-formed closing tag.
-fn closing_local_name(s: &str) -> Option<&str> {
-    let rest = s.strip_prefix("</")?;
-    let end = rest.find('>')?;
-    let name = rest[..end].trim();
-    if name.is_empty() {
-        return None;
+/// The closing tags on the line: where each `</` begins, and the local name of the
+/// element it closes, with any namespace prefix removed — `</nc:authentication-key>`
+/// names `authentication-key`. The name is what stands between the `</` and the
+/// next `>`, without the whitespace around it; a `</` with no `>` after it, or only
+/// whitespace before it, closes nothing. The line is read once for all of them
+/// (0.8.0): each `</` read on its own to the next `>` made the time grow with the
+/// square of the line.
+fn closing_tags(line: &str) -> Vec<(usize, &str)> {
+    if !line.contains("</") {
+        return Vec::new();
     }
-    Some(name.rsplit(':').next().unwrap_or(name))
+    let b = line.as_bytes();
+    let mut next_gt = vec![None; b.len() + 1];
+    for k in (0..b.len()).rev() {
+        next_gt[k] = if b[k] == b'>' {
+            Some(k)
+        } else {
+            next_gt[k + 1]
+        };
+    }
+    let names = LooseNames::of(line);
+    line.match_indices("</")
+        .filter_map(|(i, _)| Some((i, names.trimmed(i + 2, next_gt[i + 2]?)?)))
+        .collect()
+}
+
+/// Where the words of a line begin and end, and where its `:` stand, found once for
+/// the line (0.8.0), so that the name after each `<` is read in constant time.
+/// Reading each `<` on its own, to the next `>`, made the time grow with the square
+/// of the line.
+struct LooseNames<'a> {
+    line: &'a str,
+    /// For each offset a char begins at, and the end: where the next char that is
+    /// not whitespace begins, or the end of the line.
+    next_text: Vec<usize>,
+    /// For each offset a char begins at, and the end: where the next whitespace
+    /// begins, or the end of the line.
+    next_space: Vec<usize>,
+    /// For each offset a char begins at, and the end: where the last char before it
+    /// that is not whitespace ends, or 0.
+    text_end: Vec<usize>,
+    /// For each offset: one past the last `:` before it, or 0.
+    after_colon: Vec<usize>,
+}
+
+impl<'a> LooseNames<'a> {
+    fn of(line: &'a str) -> LooseNames<'a> {
+        let n = line.len();
+        let (mut next_text, mut next_space) = (vec![n; n + 1], vec![n; n + 1]);
+        for (k, c) in line.char_indices().rev() {
+            let after = k + c.len_utf8();
+            let space = c.is_whitespace();
+            next_text[k] = if space { next_text[after] } else { k };
+            next_space[k] = if space { k } else { next_space[after] };
+        }
+        let (mut text_end, mut end) = (vec![0; n + 1], 0);
+        for (k, c) in line.char_indices() {
+            text_end[k] = end;
+            if !c.is_whitespace() {
+                end = k + c.len_utf8();
+            }
+        }
+        text_end[n] = end;
+        let mut after_colon = vec![0; n + 1];
+        for (k, &c) in line.as_bytes().iter().enumerate() {
+            after_colon[k + 1] = if c == b':' { k + 1 } else { after_colon[k] };
+        }
+        LooseNames {
+            line,
+            next_text,
+            next_space,
+            text_end,
+            after_colon,
+        }
+    }
+
+    /// The first word of `line[from..to]`, as `split_whitespace` gives it, from past
+    /// its last `:`: `nc:secret a="b"` names `secret`. `None` when there is no word.
+    fn first_word(&self, from: usize, to: usize) -> Option<&'a str> {
+        let start = self.next_text[from];
+        if start >= to {
+            return None;
+        }
+        let end = self.next_space[start].min(to);
+        Some(&self.line[self.after_colon[end].max(start)..end])
+    }
+
+    /// `line[from..to]` without the whitespace around it, as `trim` gives it, from
+    /// past its last `:`. `None` when only whitespace is there.
+    fn trimmed(&self, from: usize, to: usize) -> Option<&'a str> {
+        let (start, end) = (self.next_text[from], self.text_end[to]);
+        if start >= end {
+            return None;
+        }
+        Some(&self.line[self.after_colon[end].max(start)..end])
+    }
 }
 
 /// The local names of the secret elements this line opens and does not close,
@@ -1824,6 +1916,9 @@ fn first_loose_opener(
     literal: Option<&[bool]>,
     el: &Elements<'_>,
 ) -> Option<(usize, String)> {
+    if !line.contains('<') {
+        return None;
+    }
     let b = line.as_bytes();
     let is = |k: usize, c: u8| b[k] == c && literal.is_none_or(|l| l[k]);
     let (mut next_gt, mut close_after) = (vec![None; b.len() + 1], vec![false; b.len() + 1]);
@@ -1831,14 +1926,14 @@ fn first_loose_opener(
         next_gt[k] = if is(k, b'>') { Some(k) } else { next_gt[k + 1] };
         close_after[k] = close_after[k + 1] || (is(k, b'<') && b.get(k + 1) == Some(&b'/'));
     }
+    let names = LooseNames::of(line);
     (0..b.len()).find_map(|i| {
         if !is(i, b'<') || matches!(b.get(i + 1), None | Some(b'/' | b'?')) {
             return None;
         }
         let gt = next_gt[i]?;
         let raw = &line[i + 1..gt];
-        let name = raw.split_whitespace().next()?;
-        let local = name.rsplit(':').next().unwrap_or(name);
+        let local = names.first_word(i + 1, gt)?;
         (!raw.ends_with('/') && el.secret(local, i) && !close_after[gt])
             .then(|| (i, local.to_string()))
     })
@@ -1854,9 +1949,12 @@ fn secret_openers(line: &str, el: &Elements<'_>) -> Vec<(usize, String)> {
     for k in (0..b.len()).rev() {
         next_gt[k] = if b[k] == b'>' { k } else { next_gt[k + 1] };
     }
-    let mut last_close: Vec<(&str, usize)> = line
-        .match_indices("</")
-        .filter_map(|(i, _)| closing_local_name(&line[i..]).map(|n| (n, i)))
+    // Only the name of a secret statement is looked up, so a longer name is left out,
+    // and sorting compares no long names (0.8.0).
+    let mut last_close: Vec<(&str, usize)> = closing_tags(line)
+        .into_iter()
+        .filter(|&(_, n)| n.len() <= LONGEST_NAME)
+        .map(|(i, n)| (n, i))
         .collect();
     last_close.sort_unstable();
     let closed_after = |name: &str, at: usize| {
@@ -1924,13 +2022,52 @@ fn last_tag_opener(
 #[derive(Clone, Default)]
 struct Path {
     xml: Vec<String>,
-    text: Vec<Vec<String>>,
+    /// The words of the text-format blocks the line is inside, outermost first, in
+    /// one list, so the last of them are read without collecting every block for
+    /// every line (0.8.0).
+    text: Vec<String>,
+    /// Where the words of each of those blocks begin in `text`.
+    blocks: Vec<usize>,
 }
 
+/// The longest name of a statement that carries a secret.
+const LONGEST_NAME: usize = {
+    let (mut longest, mut i) = (0, 0);
+    while i < SECRETS.len() {
+        if SECRETS[i].name.len() > longest {
+            longest = SECRETS[i].name.len();
+        }
+        i += 1;
+    }
+    longest
+};
+
+/// The most words a statement's context ([`Secret::after`]) has: as many of the
+/// words before a statement as the rules read.
+const LONGEST_CONTEXT: usize = {
+    let (mut longest, mut i) = (0, 0);
+    while i < SECRETS.len() {
+        let mut j = 0;
+        while j < SECRETS[i].after.len() {
+            if SECRETS[i].after[j].len() > longest {
+                longest = SECRETS[i].after[j].len();
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    longest
+};
+
 impl Path {
-    /// The words of the blocks the line is inside, outermost first.
+    /// The last words of the blocks the line is inside, outermost first: as many as
+    /// a statement's context has ([`LONGEST_CONTEXT`]), which is all the rules read
+    /// of them (0.8.0).
     fn words(&self) -> Vec<&str> {
-        self.text.iter().flatten().map(String::as_str).collect()
+        self.text[self.text.len().saturating_sub(LONGEST_CONTEXT)..]
+            .iter()
+            .map(String::as_str)
+            .collect()
     }
 
     /// Step past `doc`, a line as it goes out.
@@ -1943,7 +2080,8 @@ impl Path {
             .strip_prefix("[edit")
             .and_then(|b| b.strip_suffix(']'))
         {
-            self.text = vec![banner.split_whitespace().map(String::from).collect()];
+            self.text = banner.split_whitespace().map(String::from).collect();
+            self.blocks = vec![0];
             return;
         }
         let words = words(doc);
@@ -1953,9 +2091,12 @@ impl Path {
                 header.push(name.to_string());
             }
             if w.text.ends_with('{') {
-                self.text.push(std::mem::take(&mut header));
+                self.blocks.push(self.text.len());
+                self.text.append(&mut header);
             } else if w.text.ends_with('}') || w.text.ends_with("};") {
-                self.text.pop();
+                if let Some(start) = self.blocks.pop() {
+                    self.text.truncate(start);
+                }
                 header.clear();
             } else if w.text.ends_with(';') {
                 header.clear();
@@ -1964,10 +2105,15 @@ impl Path {
     }
 }
 
+/// The local name of the element the tag `g` of `line` names, in lowercase.
+fn tag_name(line: &str, g: &Tag) -> String {
+    let name = &line[g.name.clone()];
+    name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase()
+}
+
 /// `stack`, the elements open, past the tag `g` of `line`.
 fn step(stack: &mut Vec<String>, line: &str, g: &Tag) {
-    let name = &line[g.name.clone()];
-    let local = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
+    let local = tag_name(line, g);
     match g.kind {
         TagKind::Start => stack.push(local),
         TagKind::End => {
@@ -1981,24 +2127,64 @@ fn step(stack: &mut Vec<String>, line: &str, g: &Tag) {
 
 /// What the element rules know of a line: the element each position of it is in,
 /// from the elements open where it begins and the tags on it as XML writes them.
+/// The elements open where it begins are read where the path keeps them, and not
+/// copied for each line (0.8.0): a copy made the time grow with the depth times the
+/// lines.
 struct Elements<'a> {
     redactor: &'a Redactor,
+    /// The elements open where the line begins, outermost first.
+    open: &'a [String],
+    /// The local names of the start tags on the line, in order.
+    names: Vec<String>,
     starts: Vec<usize>,
-    parents: Vec<Option<String>>,
+    /// For each tag, and after the last: the element it stands in.
+    parents: Vec<Option<Parent>>,
+}
+
+/// Where the name of an element a tag stands in is kept: among the elements open
+/// where the line begins, or among the start tags on the line.
+#[derive(Clone, Copy)]
+enum Parent {
+    Open(usize),
+    Line(usize),
 }
 
 impl<'a> Elements<'a> {
-    fn new(redactor: &'a Redactor, path: &Path, line: &str, literal: &[bool]) -> Elements<'a> {
-        let mut stack = path.xml.clone();
+    fn new(redactor: &'a Redactor, path: &'a Path, line: &str, literal: &[bool]) -> Elements<'a> {
+        let open = path.xml.as_slice();
+        // The stack of open elements is the first `kept` of `open`, and above them
+        // the start tags of the line in `above`, as indices into `names`.
+        let (mut kept, mut above, mut names) = (open.len(), Vec::<usize>::new(), Vec::new());
+        let top = |kept: usize, above: &[usize]| match above.last() {
+            Some(&k) => Some(Parent::Line(k)),
+            None => kept.checked_sub(1).map(Parent::Open),
+        };
         let (mut starts, mut parents) = (Vec::new(), Vec::new());
         for g in tags(line, literal) {
             starts.push(g.start);
-            parents.push(stack.last().cloned());
-            step(&mut stack, line, &g);
+            parents.push(top(kept, &above));
+            let local = tag_name(line, &g);
+            match g.kind {
+                TagKind::Start => {
+                    above.push(names.len());
+                    names.push(local);
+                }
+                TagKind::End => {
+                    if let Some(i) = above.iter().rposition(|&k| names[k] == local) {
+                        above.truncate(i);
+                    } else if let Some(i) = open[..kept].iter().rposition(|n| *n == local) {
+                        kept = i;
+                        above.clear();
+                    }
+                }
+                TagKind::Empty => {}
+            }
         }
-        parents.push(stack.last().cloned());
+        parents.push(top(kept, &above));
         Elements {
             redactor,
+            open,
+            names,
             starts,
             parents,
         }
@@ -2006,7 +2192,10 @@ impl<'a> Elements<'a> {
 
     /// Whether the element `name`, whose tag begins at `at`, is a secret statement.
     fn secret(&self, name: &str, at: usize) -> bool {
-        let parent = self.parents[self.starts.partition_point(|&s| s < at)].as_deref();
+        let parent = self.parents[self.starts.partition_point(|&s| s < at)].map(|p| match p {
+            Parent::Open(i) => self.open[i].as_str(),
+            Parent::Line(k) => self.names[k].as_str(),
+        });
         self.redactor.secret_element(name, parent)
     }
 }

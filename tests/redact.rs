@@ -3,6 +3,7 @@
 //! alone, and that the drift protection is untouched by it.
 
 use netconf::redact::{REDACTED, Redactor, contains_secrets, redact_secrets};
+use std::time::{Duration, Instant};
 
 fn r(s: &str) -> String {
     redact_secrets(s)
@@ -1957,4 +1958,48 @@ fn a_name_outside_its_context_stays_shown_with_any_separator() {
             assert_eq!(r(&line), line, "{line:?}");
         }
     }
+}
+
+/// How long the filter may take on the inputs below, which are read in a fraction of
+/// that, and took minutes while its time grew with the square of the input.
+const LINEAR_TIME: Duration = Duration::from_secs(5);
+
+/// The filter's output for `input`, which must come within [`LINEAR_TIME`].
+fn redacted_in_linear_time(input: &str) -> String {
+    let start = Instant::now();
+    let out = r(input);
+    let took = start.elapsed();
+    assert!(took < LINEAR_TIME, "{} bytes took {took:?}", input.len());
+    out
+}
+
+/// Guards that a run of `<` is not read as one element name from each `<` to the `>` (0.8.0).
+#[test]
+fn a_run_of_open_angle_brackets_is_read_in_linear_time() {
+    let input = format!("{}>", "<".repeat(40_000));
+    assert_eq!(redacted_in_linear_time(&input), input);
+}
+
+/// Guards that a run of `</` is not read to the next `>` from each `</` (0.8.0).
+#[test]
+fn a_run_of_closing_tag_starts_is_read_in_linear_time() {
+    let inside_a_secret = format!("<secret>\n{}>", "</".repeat(200_000));
+    assert_eq!(
+        redacted_in_linear_time(&inside_a_secret),
+        format!("<secret>\n{REDACTED}")
+    );
+}
+
+/// Guards that the elements open around a line are not copied for every line (0.8.0).
+#[test]
+fn deep_xml_over_many_lines_is_read_in_linear_time() {
+    let input = format!("{}{}", "<a>".repeat(30_000), "\n".repeat(30_000));
+    assert_eq!(redacted_in_linear_time(&input), input);
+}
+
+/// Guards that the words of the blocks open around a line are not collected for every line (0.8.0).
+#[test]
+fn deep_text_blocks_over_many_lines_are_read_in_linear_time() {
+    let input = format!("{}{}", "a { ".repeat(36_000), "\n".repeat(36_000));
+    assert_eq!(redacted_in_linear_time(&input), input);
 }

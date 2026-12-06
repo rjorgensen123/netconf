@@ -2010,4 +2010,6 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
   A secret the filter knows only by the name of its element —
   `<rpc-error><authentication-key>…</authentication-key></rpc-error>` — is not redacted there, as it
   is in a reply; a secret it knows by its form or by a statement written as text is.
+- A password in a URL is found by reading from `://` to the `@` before the host, and that reading
+  stops at a `;`, a `,` or a `'`. A password that holds one of them is not redacted.
 
