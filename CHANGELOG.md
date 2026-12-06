@@ -30,6 +30,11 @@ Every notable change to this crate is recorded here. The format follows
   descriptions no longer take `interface-range` or `interface-set` for an interface name, so a
   range named `unit` or `description` is outside them. A blank pattern given to `allow` records no
   rule; it matched every path.
+- 2026-12-06 — The SSH transport. `close()` could wait without a limit when the SSH library could
+  not take its end-of-file or its disconnect; both run under the clock of the close. A `per_rpc` too
+  large to add to the clock made the first read panic. The login banner had no bound: it is kept up
+  to 4096 bytes, and the text says when it is cut. An empty message on the device's error stream
+  logged an event each time; only the first one does.
 
 ### Changed
 
@@ -41,6 +46,10 @@ Every notable change to this crate is recorded here. The format follows
   target an earlier line writes, the fingerprint of a diff and the line ending of a redacted line
   each have a test. `tests/docs.rs` counts a public name only as a whole word. Five tests that
   repeated another are removed.
+- 2026-12-06 — **Breaking for some callers.** A connection that ends during the login is `Closed`
+  or `Io`, no longer `AuthRejected`, and one that ends while the subsystem is awaited is no longer
+  `SubsystemUnavailable`; a rejected password and a subsystem the device refuses are reported as
+  before. The refusals of `Timeouts` print a duration as it was given: `500ms` read `0s`.
 
 ## [0.8.0-rc3]
 

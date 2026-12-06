@@ -122,6 +122,8 @@ struct ClientHandler {
     said: Said,
     /// Why russh ended the connection, if it did on an error.
     failed: Failed,
+    /// What is kept of the login banner has reached its cap (0.8.0).
+    banner_cut: bool,
 }
 
 impl russh::client::Handler for ClientHandler {
@@ -135,10 +137,7 @@ impl russh::client::Handler for ClientHandler {
         _session: &mut russh::client::Session,
     ) -> Result<(), Self::Error> {
         note(&self.said, |s| {
-            s.banner = Some(match s.banner.take() {
-                Some(before) => format!("{before}\n{banner}"),
-                None => banner.to_string(),
-            });
+            keep_banner(&mut s.banner, banner, &mut self.banner_cut)
         });
         Ok(())
     }
@@ -362,6 +361,35 @@ fn append_capped(buf: &mut String, text: &str, cap: usize) -> bool {
     end == text.len()
 }
 
+/// What the kept login banner ends in when the device sent more of it than is kept
+/// (0.8.0).
+const BANNER_CUT: &str = "[cut: the login banner came to more than 4096 bytes, counting the \
+                          line breaks between banners, and the rest was not kept]";
+
+/// Add `banner` to the login banners in `kept`, joined by a line break, keeping at
+/// most `MAX_STDERR` bytes, the cap on stderr, of the joined text, its line breaks
+/// counted (0.8.0). When more came, the text ends in `BANNER_CUT` after a space, as
+/// the stderr handed over does, and `cut` records that nothing more is added.
+fn keep_banner(kept: &mut Option<String>, banner: &str, cut: &mut bool) {
+    if *cut {
+        return;
+    }
+    let joined;
+    let piece = match kept {
+        Some(_) => {
+            joined = format!("\n{banner}");
+            joined.as_str()
+        }
+        None => banner,
+    };
+    let text = kept.get_or_insert_with(String::new);
+    if !append_capped(text, piece, MAX_STDERR) {
+        *cut = true;
+        text.push(' ');
+        text.push_str(BANNER_CUT);
+    }
+}
+
 /// What the subsystem has written on stderr in this session, and how much of it
 /// has been handed over (0.7.0).
 ///
@@ -401,6 +429,8 @@ struct Stderr {
     cut: bool,
     /// A text handed over has said so.
     cut_told: bool,
+    /// An empty message from the device has been logged (0.8.0).
+    empty_logged: bool,
 }
 
 impl Stderr {
@@ -411,6 +441,7 @@ impl Stderr {
             given: 0,
             cut: false,
             cut_told: false,
+            empty_logged: false,
         }
     }
 
@@ -419,9 +450,24 @@ impl Stderr {
     /// but we take them the same way rather than filtering them out.
     ///
     /// Past the cap nothing is done with what comes: no copy, no redaction, no
-    /// event. A device that floods stderr costs us the cap and one last event.
+    /// event. An empty message keeps nothing, and only the first is logged, as
+    /// `skip_empty_data` logs an empty data message (0.8.0). A device that floods
+    /// stderr costs us the cap, one last event, and one for an empty message.
     fn keep(&mut self, data: &[u8], ext: u32) {
         if self.cut {
+            return;
+        }
+        if data.is_empty() {
+            if !self.empty_logged {
+                self.empty_logged = true;
+                tracing::warn!(
+                    event = "netconf_subsystem_stderr",
+                    ext,
+                    bytes = data.len(),
+                    cut = self.cut,
+                    "the netconf subsystem sent an empty message on stderr"
+                );
+            }
             return;
         }
         self.cut = !append_capped(&mut self.kept, &String::from_utf8_lossy(data), MAX_STDERR);
@@ -478,10 +524,15 @@ impl Stderr {
 /// as established, and the hello then waited out `per_rpc` for a reply that was
 /// never coming — and ended as a timeout that named neither the cause nor the fix.
 ///
-/// A failure, or a channel that ends before the answer, is `SubsystemUnavailable`
-/// with what the device wrote on stderr. Data before the answer can only come from
-/// a subsystem that runs, so it counts as open and is kept for the first `recv`; an
-/// empty data message does not count, and is skipped (0.7.0).
+/// A failure, or the channel's EOF or close before the answer, is
+/// `SubsystemUnavailable` with what the device wrote on stderr, whatever happens to
+/// the connection after. A channel whose stream ends with neither before it has
+/// lost the connection beneath it, which says nothing of the subsystem: that is what
+/// `connection_ended` makes of it, with the text in `ssh.stderr` (0.8.0). The answer
+/// is what the wait read, not what russh has learnt by then.
+/// Data before the answer can only come from a subsystem that runs, so it counts as
+/// open and is kept for the first `recv`; an empty data message does not count, and
+/// is skipped (0.7.0).
 /// The wait is bounded by the caller, as one step of the connection phase — see
 /// `in_connect_phase`.
 ///
@@ -491,8 +542,16 @@ async fn await_subsystem(
     channel: &mut russh::Channel<russh::client::Msg>,
     stderr: &mut Stderr,
     said: &StdMutex<SshMessages>,
+    failed: &StdMutex<Option<String>>,
     empty_data_logged: &mut bool,
 ) -> Result<Option<Bytes>, NetconfError> {
+    // The connection ends here, so all the device wrote goes.
+    let unavailable = |stderr: &mut Stderr| {
+        NetconfError::Transport(TransportError::SubsystemUnavailable {
+            stderr: stderr.take(true).unwrap_or_default(),
+            ssh: Box::new(said_now(said)),
+        })
+    };
     loop {
         match channel.wait().await {
             Some(russh::ChannelMsg::Success) => return Ok(None),
@@ -507,15 +566,11 @@ async fn await_subsystem(
             }
             Some(russh::ChannelMsg::Failure)
             | Some(russh::ChannelMsg::Eof)
-            | Some(russh::ChannelMsg::Close)
-            | None => {
-                return Err(NetconfError::Transport(
-                    TransportError::SubsystemUnavailable {
-                        // The connection ends here, so all of it goes.
-                        stderr: stderr.take(true).unwrap_or_default(),
-                        ssh: Box::new(said_now(said)),
-                    },
-                ));
+            | Some(russh::ChannelMsg::Close) => return Err(unavailable(stderr)),
+            None => {
+                let mut ssh = said_now(said);
+                ssh.stderr = stderr.take(true);
+                return Err(connection_ended(failed, ENDED_BEFORE_SUBSYSTEM, ssh));
             }
             Some(other) => note_exit(said, &other),
         }
@@ -625,6 +680,29 @@ fn connection_failed(why: &str, ssh: SshMessages) -> NetconfError {
     })
 }
 
+/// What `connect` says of a connection that ended during the login, when russh
+/// recorded no reason (0.8.0).
+const ENDED_DURING_LOGIN: &str = "the SSH connection ended during the login";
+/// What `connect` says of a connection that ended before the device answered the
+/// subsystem request, when russh recorded no reason (0.8.0).
+const ENDED_BEFORE_SUBSYSTEM: &str =
+    "the SSH connection ended while waiting for the netconf subsystem";
+
+/// What `connect` returns for a connection that has ended (0.8.0): the
+/// `connection_failed` of a read or a send when russh recorded why it ended it, and
+/// otherwise `ended` with `detail`. Both carry what the device said over SSH, its
+/// disconnect message among it.
+fn connection_ended(
+    failed: &StdMutex<Option<String>>,
+    detail: &str,
+    ssh: SshMessages,
+) -> NetconfError {
+    match failed.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        Some(why) => connection_failed(&why, ssh),
+        None => ended(detail, ssh),
+    }
+}
+
 /// Keep `data`, sent after the session was closed, up to `cap` bytes in all
 /// (0.7.0). How many bytes of it were not kept. What the device sends after the
 /// close used to be kept without limit.
@@ -708,8 +786,10 @@ pub struct RusshTransport {
     /// through `reply_budget`.
     budget: ReplyBudget,
     /// The session's hard deadline (`Timeouts::total`, with the clock started when
-    /// connecting). Once reached, every further operation is
-    /// `Timeout { op: "session-ttl" }` — regardless of activity.
+    /// connecting). Once reached, every further send and read is
+    /// `Timeout { op: "session-ttl" }`, regardless of activity — but a read after the
+    /// device's EOF, which ends in the close outcome. `close` still sends its EOF and
+    /// disconnect when russh takes them at once.
     deadline: std::time::Instant,
 }
 
@@ -1131,6 +1211,7 @@ impl RusshTransport {
             observed: observed.clone(),
             said: said.clone(),
             failed: failed.clone(),
+            banner_cut: false,
         };
 
         // The TCP connection, the handshake and the host key check. From here until
@@ -1181,6 +1262,24 @@ impl RusshTransport {
             partial_success,
         } = &authed
         {
+            // russh gives a failure that names no method in two cases: the device
+            // answered so, or named only methods russh does not know, and russh then
+            // ends its session with `NoAuthMethod`; or the session ended before the
+            // device answered. Either way the session is over, and its result says
+            // which (0.8.0): `NoAuthMethod` is the device's rejection, and anything
+            // else is a connection that ended, which judged no password and is not
+            // `AuthRejected`.
+            if remaining_methods.is_empty() && !*partial_success {
+                let end =
+                    in_connect_phase(&mut handle, clock, "ssh-connect", WHILE_CONNECTING).await?;
+                if !matches!(end, Err(russh::Error::NoAuthMethod)) {
+                    return Err(connection_ended(
+                        &failed,
+                        ENDED_DURING_LOGIN,
+                        said_now(&said),
+                    ));
+                }
+            }
             // The device's own words, not ours. See `TransportError::AuthRejected`.
             let methods: Vec<String> = remaining_methods.iter().map(String::from).collect();
             let named = methods.join(", ");
@@ -1221,7 +1320,14 @@ impl RusshTransport {
                     .request_subsystem(true, "netconf")
                     .await
                     .map_err(|e| ended(e, said_now(&said)))?;
-                await_subsystem(&mut channel, &mut stderr, &said, &mut empty_data_logged).await
+                await_subsystem(
+                    &mut channel,
+                    &mut stderr,
+                    &said,
+                    &failed,
+                    &mut empty_data_logged,
+                )
+                .await
             },
             clock,
             "ssh-subsystem",
@@ -1534,7 +1640,11 @@ impl NetconfTransport for RusshTransport {
         // an exit status — do not end the read: a device that kept sending those
         // held one read until the session's deadline.
         let per_read = self.timeouts.per_read(self.budget);
-        let read_by = std::time::Instant::now() + per_read;
+        // A limit too large to add leaves the deadline as the bound, as for
+        // `connect` (0.8.0): `validate` takes any `per_rpc`.
+        let read_by = std::time::Instant::now()
+            .checked_add(per_read)
+            .unwrap_or(self.deadline);
         loop {
             // Both the per-read deadline AND the session deadline: never wait longer
             // than the smaller of what is left of the per-read limit — `per_rpc`, or
@@ -1620,10 +1730,15 @@ impl NetconfTransport for RusshTransport {
     ///
     /// The EOF ends the subsystem's input, and the device ends the subsystem: its
     /// exit status or signal, and its close, are read here, so they are not lost.
-    /// The wait is a read like any other, bounded by `per_rpc` and the session's
-    /// deadline; a device that keeps the channel open past it is disconnected all
-    /// the same. Data the device sends after the session is over is no answer to
-    /// anything, and is returned as `Closed`, in `partial`, rather than dropped.
+    /// The EOF, the wait and the disconnect run on one clock, bounded by `per_rpc`
+    /// and the session's deadline, as a read is. russh puts the EOF and the
+    /// disconnect on a queue its own task takes them from, and a task that waits to
+    /// write to a device that does not read takes nothing: what the queue has not
+    /// taken when the clock runs out is given up, as the wait is (0.8.0). Once it
+    /// has run out, they still go when the queue takes them at once. A device that
+    /// keeps the channel open past it is disconnected all the same. Data the device
+    /// sends after the session is over is no answer to anything, and is returned
+    /// as `Closed`, in `partial`, rather than dropped.
     ///
     /// russh fails the EOF and the disconnect with `SendError` only when the SSH
     /// connection has already ended — the device ended it first, which after
@@ -1632,17 +1747,28 @@ impl NetconfTransport for RusshTransport {
     /// returned. Any other failure is returned, with what the device said. Both used
     /// to be ignored.
     async fn close(mut self) -> Result<SshMessages, NetconfError> {
+        // One clock for all of it, as for a read: the wait (0.7.0), and the EOF and
+        // the disconnect (0.8.0). A limit too large to add leaves the deadline as the
+        // bound (0.8.0).
+        let closed_by = std::time::Instant::now()
+            .checked_add(self.timeouts.per_read(ReplyBudget::PerRpc))
+            .unwrap_or(self.deadline);
+        // What is left of it for the EOF and the disconnect, zero once it has run
+        // out: `timeout` tries what it is given before it looks at the time, so a
+        // message the queue takes at once still goes.
+        let until = closed_by.min(self.deadline);
+        let left = move || until.saturating_duration_since(std::time::Instant::now());
         // Data from the device after the session was over.
         let mut late = None;
         if !self.closed {
-            match self.channel.eof().await {
-                Ok(()) | Err(russh::Error::SendError) => {}
-                Err(e) => return Err(ended(e, self.said(true))),
+            match timeout(left(), self.channel.eof()).await {
+                Ok(Ok(())) | Ok(Err(russh::Error::SendError)) => {}
+                Ok(Err(e)) => return Err(ended(e, self.said(true))),
+                // Not taken in time: the wait below has no time left either.
+                Err(_) => {}
             }
             // What comes after the close is kept up to the size of one message.
             let (mut after, mut dropped) = (Vec::new(), 0_usize);
-            // One clock for the whole wait (0.7.0), as for a read.
-            let closed_by = std::time::Instant::now() + self.timeouts.per_read(ReplyBudget::PerRpc);
             loop {
                 let now = std::time::Instant::now();
                 let left =
@@ -1679,13 +1805,13 @@ impl NetconfTransport for RusshTransport {
                 }));
             }
         }
-        let disconnected = match self
+        let disconnect = self
             .handle
-            .disconnect(russh::Disconnect::ByApplication, "", "")
-            .await
-        {
-            Ok(()) | Err(russh::Error::SendError) => None,
-            Err(e) => Some(ended(e, self.said(true))),
+            .disconnect(russh::Disconnect::ByApplication, "", "");
+        let disconnected = match timeout(left(), disconnect).await {
+            // Not taken in time: given up, as the wait is.
+            Ok(Ok(())) | Ok(Err(russh::Error::SendError)) | Err(_) => None,
+            Ok(Err(e)) => Some(ended(e, self.said(true))),
         };
         tracing::info!(event = "ssh_session_closed", "SSH session closed");
         match (late, disconnected) {
@@ -1809,6 +1935,7 @@ pub async fn observe_host_key(
         // The probe ends before the login, so there is nothing for the device to say.
         said: Arc::default(),
         failed: Failed::default(),
+        banner_cut: false,
     };
 
     // Every way out of the probe drops `tether`, and the device sees the connection
@@ -2430,6 +2557,7 @@ mod host_key_tests {
             observed: observed.clone(),
             said: Arc::default(),
             failed: Default::default(),
+            banner_cut: false,
         };
         (h, observed)
     }
@@ -2519,6 +2647,7 @@ mod host_key_tests {
             observed: observed.clone(),
             said: Arc::default(),
             failed: Default::default(),
+            banner_cut: false,
         };
         assert!(
             !enrolling.check_server_key(&certificate).await.unwrap(),
@@ -2903,6 +3032,48 @@ mod stderr_tests {
         assert_eq!(kept, "abcd");
         assert!(!append_capped(&mut kept, "ghi", 4));
         assert_eq!(kept, "abcd");
+    }
+
+    /// **An empty message on stderr keeps nothing, and only the first is logged**
+    /// (0.8.0), as an empty data message is: a device that sends them without end
+    /// gets one event, not one each.
+    #[test]
+    fn an_empty_message_on_stderr_keeps_nothing_and_only_the_first_is_logged() {
+        let mut stderr = Stderr::new();
+        stderr.keep(b"", 1);
+        assert!(stderr.empty_logged, "the first empty one is logged");
+        stderr.keep(b"", 1);
+        assert!(stderr.kept.is_empty() && !stderr.cut);
+        stderr.keep(b"kept\n", 1);
+        assert_eq!(stderr.take(true).as_deref(), Some("kept"));
+    }
+}
+
+#[cfg(test)]
+mod banner_tests {
+    use super::{MAX_STDERR, keep_banner};
+
+    /// **What is kept of the login banner is capped as stderr is** (0.8.0): of many
+    /// banners, at most `MAX_STDERR` bytes are kept, joined by line breaks, and the
+    /// text says that the rest was cut, and that the line breaks count. Here the
+    /// device sends 3990 bytes, which the line breaks take past the cap.
+    #[test]
+    fn many_banners_are_kept_up_to_the_cap_and_the_text_says_it_was_cut() {
+        let (mut kept, mut cut) = (None, false);
+        for _ in 0..210 {
+            keep_banner(&mut kept, "Authorized use only", &mut cut);
+        }
+        let kept = kept.expect("a banner is kept");
+        let note = " [cut: the login banner came to more than 4096 bytes, counting the line \
+                    breaks between banners, and the rest was not kept]";
+        let text = kept
+            .strip_suffix(note)
+            .unwrap_or_else(|| panic!("the text does not say it was cut: {} B", kept.len()));
+        assert!(text.len() <= MAX_STDERR, "{} B kept", text.len());
+        assert!(
+            text.starts_with("Authorized use only\nAuthorized use only\n"),
+            "{text}"
+        );
     }
 }
 

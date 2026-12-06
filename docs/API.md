@@ -196,7 +196,8 @@ transport's. `close()` reports a `Timeout` like any request, in `CloseFailed`.
 - Values outside the frames are **rejected at connect** by the transport (`validate`,
   fail-closed, as `Transport(InvalidOptions)` with a message that says what was given and what
   the range is; for a zero `connect` or `per_rpc`, what was given and why it cannot work)
-  — nothing is silently clamped.
+  — nothing is silently clamped. Each duration in the message is written as `Duration` writes
+  itself, so it reads as the value given: `Timeouts::total is 500ms — …` (0.8.0).
 - `connect` (30 s default) bounds establishment as a whole, counted from when the connection is
   started — the same moment as the TTL clock — and never past the session deadline:
   the TCP connection, the SSH handshake and host key check, authentication, opening the channel
@@ -273,9 +274,12 @@ to the Terrapin attack (CVE-2023-48795). The name goes last in the key exchange 
 algorithm, and it has an effect only with a device that supports it.
 
 `3des-cbc` is in `LEGACY_ALGORITHMS`, so it is marked when seen, but **no policy offers it**.
-`LegacyJunos` offers the names in both columns above and no others, though russh has more;
-the two full-strength additions are not legacy, the SHA-1 group exchange and
-`ssh-dss` are.
+`LegacyJunos` offers the names in both columns above and no others, though russh has more.
+Of what it appends, the two full-strength key exchanges, `diffie-hellman-group18-sha512` and
+`diffie-hellman-group-exchange-sha256`, are not legacy, and the other ten are:
+`diffie-hellman-group14-sha1`, `diffie-hellman-group-exchange-sha1`,
+`diffie-hellman-group1-sha1`, `ssh-rsa`, `ssh-dss`, `aes256-cbc`, `aes192-cbc`, `aes128-cbc`,
+`hmac-sha1-etm@openssh.com` and `hmac-sha1`.
 
 **`Custom` is your own lists**, for leaving out an algorithm you do not accept: a device that has
 nothing else then gets no connection. Each list may hold only names that `Modern` or `LegacyJunos`
@@ -1501,7 +1505,7 @@ pub enum ConfirmedCheck { LastCommit, Candidate }
 
 pub struct SshMessages { // what the device said over SSH; Default = nothing
  pub stderr: Option<String>, // what the device wrote on the subsystem's stderr, not handed over before; redacted and printable
- pub banner: Option<String>, // RFC 4252 §5.4; several joined by a line break
+ pub banner: Option<String>, // RFC 4252 §5.4; several joined by a line break; at most 4096 bytes kept, then a cut note (§9)
  pub exit_status: Option<u32>, // RFC 4254 §6.10
  pub exit_signal: Option<ExitSignal>, // RFC 4254 §6.10
  pub disconnect: Option<SshDisconnect>, // RFC 4253 §11.1
@@ -1540,8 +1544,11 @@ or its signature first.
 
 `SubsystemUnavailable` means the login went through — address, host key and credentials
 are fine — and the device did not open the `netconf` subsystem: it answered the request with a
-failure, or closed the channel before it answered. That is a device without NETCONF over SSH (on
-Junos, `set system services netconf ssh`). `stderr` is what the device wrote there first, trimmed, with
+failure, or sent EOF or closed the channel before it answered, whatever it did to the connection
+after. That is a device without NETCONF over SSH (on
+Junos, `set system services netconf ssh`). A connection that ends before the answer, with no EOF
+or close of the channel first, is not this: it is reported as the connection ending (§9) (0.8.0).
+`stderr` is what the device wrote there first, trimmed, with
 the device's secrets redacted (`redact_secrets`, whatever the policy) and made printable; usually empty.
 Its `ssh.stderr` is `None`: the text is in `stderr`.
 
@@ -1590,6 +1597,11 @@ carries what the device said: `remaining_methods`, the methods it accepts, in it
 SSH names (russh keeps only the names it knows) — if it wants `publickey` or `keyboard-interactive`,
 the password was never the problem; and `partial_success`, which means the device **accepted** the
 password and requires further authentication. `username` is the one the login was attempted as.
+A device that rejects the password naming no method, or only methods russh does not know, is
+`AuthRejected` with an empty `remaining_methods`; russh ends the connection itself after such an
+answer. A connection that ends during the login for any other reason is not `AuthRejected`:
+russh then answers with the same empty failure, and `connect` tells the two apart by why russh's
+session ended, and reports the connection ending (§9) (0.8.0).
 
 `Timeout { op: "session-ttl", .. }` means the session's hard lifetime was reached —
 routing, not a network failure: open a new session for the next task. **A timeout says what ran
@@ -1684,13 +1696,13 @@ the contract:
 |---|---|---|
 | `ssh_connect_refused` / `ssh_host_key_probe_refused` | warn | `connect` / `observe_host_key` refused before connecting: `reason`, the refusal text, with host and port — and username for `connect` — unless the host, the username or the port is what was refused. No start event precedes it |
 | `ssh_connect` / `ssh_connect_failed` | info/warn | `ssh_connect`: the attempt (host, port, username, `ssh_policy`, `host_key = "pinned"`), warn the first time per device under a legacy policy — `LegacyJunos`, or a `Custom` that holds a name `is_legacy` knows. `ssh_connect_failed` (host, port, `ssh_policy`, `error`): the TCP connection or the SSH handshake failed; a timeout, a rejected login or a refused subsystem are reported through their own errors, not this event |
-| `ssh_auth_failed` | warn | authentication rejected (the methods the device named, `partial_success`) |
+| `ssh_auth_failed` | warn | authentication rejected (the methods the device named, `partial_success`); not for a connection that ended during the login (0.8.0) |
 | `ssh_session_established` / `ssh_session_closed` | info | session lifecycle; established only once the device has opened the subsystem |
 | `ssh_session_failed` | warn | russh ended an established connection on an error — `error` is russh's text, redacted |
 | `ssh_host_key_verified` / `ssh_host_key_mismatch` | debug/warn | pinned key matched / mismatch or a host certificate (rejected). A key that does not match the negotiated algorithm is refused by russh before this and gives `ssh_connect_failed` only (0.8.0) |
 | `ssh_host_key_enrollment` / `ssh_host_key_observed` | info | no pin — fingerprint observed |
 | `ssh_host_key_probe` / `ssh_host_key_probe_failed` | info/warn | the `observe_host_key` run; `ssh_host_key_probe` only for a probe that goes on the wire |
-| `netconf_subsystem_stderr` | warn | the netconf subsystem wrote to stderr: `ext`, the SSH extended data type (1 is stderr), `bytes`, how much, and `cut`, whether the cap was reached. Not the text |
+| `netconf_subsystem_stderr` | warn | the netconf subsystem wrote to stderr: `ext`, the SSH extended data type (1 is stderr), `bytes`, how much, and `cut`, whether the cap was reached. Not the text. Of the empty messages, only the first is logged, with `bytes = 0`, once per transport (0.8.0) |
 | `ssh_empty_data` | warn | the device sent an empty SSH data message: skipped, and not read as a close; once per transport |
 | `secrets_in_diff` | warn | the compare diff `prepare_change` fetched carries device secrets (only a fingerprint is logged); `compare()` on its own emits nothing |
 
@@ -1698,7 +1710,8 @@ the contract:
 `secrets_in_diff` logs only a fingerprint, and fires only under a policy that lets secrets through.
  What the device writes on the subsystem's stderr is not logged: `netconf_subsystem_stderr` says
 that it wrote, and how much, and the text goes to the caller it concerns (§8). Once the 4096 bytes
-the transport keeps are full, the event is logged a last time with `cut = true`, and no more. A legacy SSH policy is warned once per device; after
+the transport keeps are full, the event is logged a last time with `cut = true`, and no more; an
+empty message keeps nothing, and only the first is logged (0.8.0). A legacy SSH policy is warned once per device; after
 that its `ssh_connect` event still carries `legacy = true`, and `ssh_connect_failed` and
 `ssh_session_established` name the policy in `ssh_policy`. The tag follows the policy, not the
 negotiated algorithm; for `custom`, it follows the names the policy holds. Error messages can be logged as they are: the device's text in them is
@@ -1782,8 +1795,9 @@ What a failure becomes (classified by russh's error types, not its message text)
 | the key is not the pinned one, the device presented a host certificate, the key or the signature does not match the negotiated algorithm, or the signature does not hold | `HostKey { observed }`; `observed` is `None` in the last two, where russh refuses before netconf sees the key |
 | no common algorithm | `Negotiation { offered }` — what the device announced |
 | key exchange failed otherwise | `Negotiation { offered: [] }` |
-| the password was not accepted | `AuthRejected { username, remaining_methods, partial_success }` |
-| the device refused the `netconf` subsystem, or closed the channel before answering | `SubsystemUnavailable { stderr, ssh }` |
+| the password was not accepted — also when the device named no method, or only methods russh does not know, and russh then ended the connection (0.8.0) | `AuthRejected { username, remaining_methods, partial_success }`, `remaining_methods` empty in the second case |
+| the connection ended during the login for another reason — a reset, a disconnect message from the device, russh ending it on another error — or before the device answered the subsystem request with no EOF or close of the channel first (0.8.0) | `Closed { detail: "the SSH connection failed: <russh's text>", ssh, .. }` when russh ended it on an error; otherwise `Closed { ssh, .. }` with `detail` `the SSH connection ended during the login` or `the SSH connection ended while waiting for the netconf subsystem`, or `Io` with that text when the device said nothing. `ssh` carries what the device said — its disconnect message, and at the subsystem what it wrote on stderr. Nothing is logged for it |
+| the device refused the `netconf` subsystem, or sent EOF or closed the channel before answering, whatever it did to the connection after | `SubsystemUnavailable { stderr, ssh }` |
 | the device closed the subsystem after writing to stderr, or after saying something over SSH | `Closed { detail, ssh, .. }`, `ssh.stderr` carrying the stderr text, redacted |
 | the device closed the subsystem and said nothing | an empty read; the session makes it `Closed` *(§2)* |
 | russh ended the connection on an error — a line that broke, a key re-exchange that failed | `Closed { detail: "the SSH connection failed: <russh's text>", ssh, .. }`, from the read or the send that found it gone |
@@ -1799,7 +1813,10 @@ has no policy to let anything through, and while connecting none is bound, so it
  in `ssh` (§8). The transport keeps the device's login banner (`SSH_MSG_USERAUTH_BANNER`,
 several joined by a line break) and its disconnect message (`SSH_MSG_DISCONNECT`: reason code,
 description, language), which russh hands to the client handler and its default dropped, and the
-subsystem's `exit-status` and `exit-signal` from the channel. After the
+subsystem's `exit-status` and `exit-signal` from the channel. Of the banner, at most 4096 bytes
+are kept, the cap on stderr, the line breaks between banners counted (0.8.0): what comes after is
+dropped, and the text then ends, after a space, in `[cut: the login banner came to more than 4096
+bytes, counting the line breaks between banners, and the rest was not kept]`. After the
 device's EOF, `recv` reads on as before it: data that comes all the same is handed on, the exit
 status and signal are kept, and the close — or a wait that runs out after the EOF — ends in the
 close outcome. What arrives after `recv`
@@ -1810,8 +1827,13 @@ before the channel closed. A key the device presented is recorded and read throu
 
 **`close`** sends EOF on the channel, reads what the device sends until it closes the
 channel — the subsystem's exit status or signal come as it ends — and disconnects, and returns
-what the device said over SSH; the wait is a read like any other, bounded by `per_rpc` and the
-session's deadline, and a device that keeps the channel open past it is disconnected all the same.
+what the device said over SSH; the EOF, the wait and the disconnect run on one clock, bounded by
+`per_rpc` and the session's deadline as a read is, and a device that keeps the channel open past
+it is disconnected all the same. russh puts the EOF and the disconnect on a queue its own task
+takes them from, and that task takes nothing while it waits to write to a device that does not
+read: what the queue has not taken when the clock runs out is given up, as the wait is, and
+`close` returns as it does when the wait runs out (0.8.0). Once the clock has run out, they still
+go when the queue takes them at once.
 Data the device sends after the session is over is no answer to anything and comes back as
 `Closed { detail: "the device sent data after the session was closed", partial, ssh }`. At most
 `DEFAULT_MAX_MESSAGE` bytes of it are kept; when more came, `detail` says how much came and how

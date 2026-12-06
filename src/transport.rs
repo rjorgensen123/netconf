@@ -198,10 +198,10 @@ pub fn is_legacy(algorithm: &str) -> bool {
 /// *permitted*, not *preferred*.
 ///
 /// Every policy genuinely affects the negotiation: its lists are what is offered to
-/// the device. `Modern` is today's recommendation; `LegacyJunos` appends SHA-1 key
-/// exchange, `ssh-rsa`, `ssh-dss`, CBC and `hmac-sha1` as a tail, so that older
-/// releases remain reachable. No policy offers 3DES (removed in 0.3.2). The exact
-/// lists are in `docs/API.md`.
+/// the device. `Modern` is today's recommendation; `LegacyJunos` appends, among
+/// others, SHA-1 key exchange, `ssh-rsa`, `ssh-dss`, CBC and `hmac-sha1` as a tail,
+/// so that older releases remain reachable. No policy offers 3DES (removed in
+/// 0.3.2). The exact lists are in `docs/API.md`.
 ///
 /// `Modern`, and so `LegacyJunos`, offers the post-quantum hybrid key exchanges
 /// first (0.8.0): they keep the session keys safe from someone who records the
@@ -226,9 +226,10 @@ pub enum SshPolicy {
     /// computer later, and a device that has none negotiates as before, since SSH
     /// takes the first name in the client's list that the device also has.
     Modern,
-    /// Modern plus SHA-1 key exchange — group14-sha1 and the 1024-bit group1-sha1 —
-    /// ssh-rsa with SHA-1 signatures, ssh-dss, aes-cbc as a last resort, and
-    /// hmac-sha1. For older releases.
+    /// Modern plus group 18 and group exchange Diffie-Hellman at full strength, then
+    /// SHA-1 key exchange — group14-sha1, group-exchange-sha1 and the 1024-bit
+    /// group1-sha1; ssh-rsa with SHA-1 signatures and ssh-dss host keys; aes-cbc as a
+    /// last resort; hmac-sha1, encrypt-then-MAC first. For older releases.
     LegacyJunos,
     /// The caller's own algorithm lists (0.7.0), each in order of preference: only
     /// names `Modern` or `LegacyJunos` offers in that list, at least one in each,
@@ -477,9 +478,11 @@ fn check_custom_list(
 ///    [`Timeouts::MIN_CEILING`]..=[`Timeouts::MAX_CEILING`], 1 to 10 minutes). Once
 ///    a session's deadline is reached, every further send and read is refused as
 ///    `session-ttl`, whatever the activity, so no request is sent or answered after
-///    it. The connection itself ends when the session is closed or dropped; a
-///    session that is held and left unused is ended by the SSH layer after `total`
-///    without traffic.
+///    it; in `RusshTransport`, a read after the device's EOF gives the close outcome
+///    instead, and `close` still sends its EOF and disconnect when they go at once.
+///    The connection itself ends when the session is closed or dropped; a session
+///    that is held and left unused is ended by the SSH layer after `total` without
+///    traffic.
 /// 2. **`total` — THIS session's TTL.** The consumer saying how long this particular
 ///    task may live. Many small tasks need very little; seconds are allowed. It must
 ///    fall within the ceiling.
@@ -537,23 +540,24 @@ impl Timeouts {
     /// and `russh_transport::observe_host_key` before it probes:
     /// the ceiling must lie in `MIN_CEILING..=MAX_CEILING`, and the session TTL must
     /// be at least one second and no more than the ceiling. The message says what was
-    /// given and what the range is; nothing is silently clamped.
+    /// given and what the range is, each duration as `Duration` writes itself, so it
+    /// reads as the value given, `500ms` (0.8.0); nothing is silently clamped.
     pub fn validate(&self) -> Result<(), String> {
         if self.max_total < Self::MIN_CEILING || self.max_total > Self::MAX_CEILING {
             return Err(format!(
-                "Timeouts::max_total is {}s — the absolute ceiling must be between {}s and {}s \
-                 (the consumer sets it once, when adopting netconf; nothing is silently clamped)",
-                self.max_total.as_secs(),
-                Self::MIN_CEILING.as_secs(),
-                Self::MAX_CEILING.as_secs()
+                "Timeouts::max_total is {:?} — the absolute ceiling must be between {:?} and \
+                 {:?} (the consumer sets it once, when adopting netconf; nothing is silently \
+                 clamped)",
+                self.max_total,
+                Self::MIN_CEILING,
+                Self::MAX_CEILING
             ));
         }
         if self.total < Duration::from_secs(1) || self.total > self.max_total {
             return Err(format!(
-                "Timeouts::total is {}s — this session's TTL must be at least 1s and at most \
-                 max_total ({}s); small tasks get small TTLs, nothing is silently clamped",
-                self.total.as_secs(),
-                self.max_total.as_secs()
+                "Timeouts::total is {:?} — this session's TTL must be at least 1s and at most \
+                 max_total ({:?}); small tasks get small TTLs, nothing is silently clamped",
+                self.total, self.max_total
             ));
         }
         // The two smaller limits were never checked, and a zero in either is not a
@@ -579,10 +583,9 @@ impl Timeouts {
             && (per_commit < Duration::from_secs(1) || per_commit > self.max_total)
         {
             return Err(format!(
-                "Timeouts::per_commit is {}s — a commit's budget must be at least 1s and \
-                     at most max_total ({}s), or None to use per_rpc; nothing is silently clamped",
-                per_commit.as_secs(),
-                self.max_total.as_secs()
+                "Timeouts::per_commit is {:?} — a commit's budget must be at least 1s and \
+                     at most max_total ({:?}), or None to use per_rpc; nothing is silently clamped",
+                per_commit, self.max_total
             ));
         }
         // Deliberately NOT checked: that `per_rpc`, `per_commit` or `connect` fits

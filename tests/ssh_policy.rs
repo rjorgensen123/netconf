@@ -708,6 +708,41 @@ fn per_commit_outside_its_frame_is_refused() {
     .expect("per_commit above total but within max_total is valid");
 }
 
+/// **The refusals of `Timeouts` give each duration as it was given** (0.8.0), as
+/// `Duration` writes itself: a `total` of 500 ms reads `500ms`, not a whole number of
+/// seconds.
+#[test]
+fn the_timeouts_refusals_give_each_duration_as_it_was_given() {
+    use netconf::Timeouts;
+
+    let refusal = |t: Timeouts| t.validate().expect_err("outside its frame");
+    assert_eq!(
+        refusal(Timeouts {
+            max_total: Duration::from_millis(59_500),
+            total: Duration::from_secs(30),
+            ..Timeouts::default()
+        }),
+        "Timeouts::max_total is 59.5s — the absolute ceiling must be between 60s and 600s (the \
+         consumer sets it once, when adopting netconf; nothing is silently clamped)"
+    );
+    assert_eq!(
+        refusal(Timeouts {
+            total: Duration::from_millis(500),
+            ..Timeouts::default()
+        }),
+        "Timeouts::total is 500ms — this session's TTL must be at least 1s and at most \
+         max_total (300s); small tasks get small TTLs, nothing is silently clamped"
+    );
+    assert_eq!(
+        refusal(Timeouts {
+            per_commit: Some(Duration::from_millis(999)),
+            ..Timeouts::default()
+        }),
+        "Timeouts::per_commit is 999ms — a commit's budget must be at least 1s and at most \
+         max_total (300s), or None to use per_rpc; nothing is silently clamped"
+    );
+}
+
 /// ... and it is refused by `connect()`, before anything goes on the wire.
 #[cfg(feature = "russh-transport")]
 #[tokio::test]

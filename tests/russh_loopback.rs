@@ -108,6 +108,19 @@ enum Device {
     /// Answers the first request like `AnswersEveryRequest`, and right after it
     /// sends its exit status and disconnects on its own, saying why.
     AnswersThenDisconnects,
+    /// Like `NeverReads`, with a window of `WIDE_WINDOW`: the client may send more than
+    /// the connection holds, so its SSH library ends up waiting to write.
+    NeverReadsWithAWideWindow,
+    /// Takes the handshake, and drops the connection when the password request
+    /// arrives.
+    DropsTheConnectionAtTheLogin,
+    /// Disconnects, saying why, when the subsystem request arrives.
+    DisconnectsAtTheSubsystemRequest,
+    /// Closes the channel when the subsystem request arrives, and then disconnects,
+    /// saying why.
+    ClosesTheChannelThenDisconnects,
+    /// Rejects the password, and names no method it would accept instead.
+    RejectsPasswordNamingNoMethod,
 }
 
 /// What the devices that write and never send a hello write last on stderr: a line
@@ -195,6 +208,11 @@ impl Device {
             Device::AnswersThenSendsUnasked => "answers-then-sends-unasked",
             Device::AnswersThenEndsTheSubsystem => "answers-then-ends-the-subsystem",
             Device::AnswersThenDisconnects => "answers-then-disconnects",
+            Device::NeverReadsWithAWideWindow => "never-reads-with-a-wide-window",
+            Device::DropsTheConnectionAtTheLogin => "drops-the-connection-at-the-login",
+            Device::DisconnectsAtTheSubsystemRequest => "disconnects-at-the-subsystem-request",
+            Device::ClosesTheChannelThenDisconnects => "closes-the-channel-then-disconnects",
+            Device::RejectsPasswordNamingNoMethod => "rejects-password-naming-no-method",
         }
     }
 }
@@ -263,7 +281,13 @@ impl russh::server::Handler for Handler {
                 )),
                 partial_success: false,
             },
+            Device::RejectsPasswordNamingNoMethod => ServerAuth::Reject {
+                proceed_with_methods: Some(MethodSet::empty()),
+                partial_success: false,
+            },
             Device::NeverAnswersLogin => std::future::pending().await,
+            // An error from the handler ends russh's session, and the connection with it.
+            Device::DropsTheConnectionAtTheLogin => return Err(russh::Error::Disconnect),
             _ => ServerAuth::Accept,
         })
     }
@@ -298,12 +322,28 @@ impl russh::server::Handler for Handler {
                 session.channel_success(channel)
             }
             Device::NeverReads
+            | Device::NeverReadsWithAWideWindow
             | Device::RejectsPassword
+            | Device::RejectsPasswordNamingNoMethod
             | Device::NeverAnswersLogin
+            | Device::DropsTheConnectionAtTheLogin
             | Device::EndsTheSubsystem
             | Device::Disconnects
             | Device::DataAfterEof
             | Device::DsaHostKey => session.channel_success(channel),
+            Device::DisconnectsAtTheSubsystemRequest => session.disconnect(
+                russh::Disconnect::ByApplication,
+                "going down for maintenance",
+                "en",
+            ),
+            Device::ClosesTheChannelThenDisconnects => {
+                session.close(channel)?;
+                session.disconnect(
+                    russh::Disconnect::ByApplication,
+                    "going down for maintenance",
+                    "en",
+                )
+            }
             Device::ClosesCleanly
             | Device::Chatty
             | Device::HelloThenSilent
@@ -381,7 +421,9 @@ impl russh::server::Handler for Handler {
         session: &mut Session,
     ) -> Result<(), Self::Error> {
         match self.device {
-            Device::NeverReads => std::future::pending::<()>().await,
+            Device::NeverReads | Device::NeverReadsWithAWideWindow => {
+                std::future::pending::<()>().await
+            }
             // EOF first: what comes after it has to be read too.
             Device::EndsTheSubsystem => {
                 session.eof(channel)?;
@@ -498,6 +540,10 @@ impl russh::server::Handler for Handler {
 /// read. Small, so a device that never reads is reached with a small send.
 const WINDOW: u32 = 32 * 1024;
 
+/// The window `NeverReadsWithAWideWindow` offers: more than a loopback connection
+/// holds, so a client that sends that much finds the connection full first.
+const WIDE_WINDOW: u32 = 64 * 1024 * 1024;
+
 /// Start a device on a free loopback port, and return what connects to it: its
 /// host key pinned, and `timeouts` as given.
 async fn start(device: Device, timeouts: Timeouts) -> ConnectOptions {
@@ -530,7 +576,10 @@ async fn start(device: Device, timeouts: Timeouts) -> ConnectOptions {
     let config = Arc::new(russh::server::Config {
         keys: vec![key],
         preferred,
-        window_size: WINDOW,
+        window_size: match device {
+            Device::NeverReadsWithAWideWindow => WIDE_WINDOW,
+            _ => WINDOW,
+        },
         auth_rejection_time: Duration::ZERO,
         ..Default::default()
     });
@@ -710,6 +759,45 @@ async fn a_refused_subsystem_is_its_own_error_and_is_not_logged_as_established()
     );
 }
 
+/// **A connection that ends while the subsystem is awaited is not a missing NETCONF
+/// service** (0.8.0): a device that disconnects at the subsystem request ends the
+/// channel's stream with no close on it, and gives `Closed`, with its disconnect
+/// message. A device that closes the channel is `SubsystemUnavailable`, whatever it
+/// does to the connection after: the answer is what the wait read.
+#[tokio::test]
+async fn a_connection_that_ends_while_the_subsystem_is_awaited_is_not_a_missing_service() {
+    let opts = start(
+        Device::DisconnectsAtTheSubsystemRequest,
+        Timeouts::default(),
+    )
+    .await;
+    let result = tokio::time::timeout(Duration::from_secs(20), RusshTransport::connect(&opts))
+        .await
+        .expect("connect outlived its budget");
+    match result {
+        Err(NetconfError::Transport(TransportError::Closed { detail, ssh, .. })) => {
+            assert_eq!(
+                detail,
+                "the SSH connection ended while waiting for the netconf subsystem"
+            );
+            let d = ssh.disconnect.expect("the disconnect message");
+            assert_eq!(d.description, "going down for maintenance");
+        }
+        Err(e) => panic!("expected Closed, got {e}"),
+        Ok(_) => panic!("a device that disconnected opened the subsystem"),
+    }
+
+    let opts = start(Device::ClosesTheChannelThenDisconnects, Timeouts::default()).await;
+    let result = tokio::time::timeout(Duration::from_secs(20), RusshTransport::connect(&opts))
+        .await
+        .expect("connect outlived its budget");
+    match result {
+        Err(NetconfError::Transport(TransportError::SubsystemUnavailable { .. })) => {}
+        Err(e) => panic!("expected SubsystemUnavailable, got {e}"),
+        Ok(_) => panic!("a device that closed the channel opened the subsystem"),
+    }
+}
+
 /// **A send waits no longer than its budget.** A device that stops reading lets the
 /// SSH window fill, and russh's `data` then waits for window space that never
 /// comes. The send has to give up after `per_rpc`, as a read does, instead of
@@ -759,6 +847,82 @@ async fn a_send_to_a_device_that_never_reads_times_out_within_its_budget() {
         elapsed >= per_rpc && elapsed < per_rpc + Duration::from_secs(3),
         "the send gave up after {elapsed:?}, with a budget of {per_rpc:?}"
     );
+}
+
+/// **`close()` returns within its limit when the SSH library cannot take its EOF**
+/// (0.8.0). A device that stops reading while a large request is written leaves the
+/// library's task waiting to write, and its outbound queue full. `close()` puts its
+/// EOF and disconnect on that queue, and gives them up when its clock runs out, as it
+/// gives up its wait.
+#[tokio::test]
+async fn close_returns_within_its_limit_when_the_ssh_library_cannot_take_its_eof() {
+    let per_rpc = Duration::from_secs(3);
+    let opts = start(
+        Device::NeverReadsWithAWideWindow,
+        Timeouts {
+            per_rpc,
+            ..Timeouts::default()
+        },
+    )
+    .await;
+    let mut transport = RusshTransport::connect(&opts)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the device opens the subsystem");
+
+    let more_than_the_connection_holds = vec![b' '; WIDE_WINDOW as usize];
+    let sent = tokio::time::timeout(
+        Duration::from_secs(20),
+        transport.send(&more_than_the_connection_holds),
+    )
+    .await
+    .expect("the send outlived its budget");
+    assert!(
+        matches!(sent, Err(NetconfError::Timeout { op: "rpc-send", .. })),
+        "{:?}",
+        sent.map_err(|e| e.to_string())
+    );
+
+    let started = Instant::now();
+    let closed = tokio::time::timeout(Duration::from_secs(20), transport.close())
+        .await
+        .expect("close outlived its budget");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < per_rpc + Duration::from_secs(3),
+        "close returned after {elapsed:?}, with a budget of {per_rpc:?}"
+    );
+    closed
+        .map_err(|e| e.to_string())
+        .expect("close returns as when its wait runs out");
+}
+
+/// **A `per_rpc` too large to add to a moment does not panic** (0.8.0): it passes
+/// `Timeouts::validate`, and the session's deadline bounds each read and the close.
+/// Such `Timeouts` connect, exchange a request and close normally.
+#[tokio::test]
+async fn a_per_rpc_too_large_to_add_connects_and_exchanges_a_request() {
+    let timeouts = Timeouts {
+        per_rpc: Duration::MAX,
+        ..Timeouts::default()
+    };
+    timeouts.validate().expect("it passes validation");
+    let opts = start(Device::AnswersEveryRequest, timeouts).await;
+    let transport = RusshTransport::connect(&opts)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the device opens the subsystem");
+    let mut s = netconf::NetconfSession::establish(transport, false)
+        .await
+        .map_err(|e| e.to_string())
+        .expect("the hello exchange");
+    let answer = request(&mut s, REQUEST).await.expect("the answer");
+    assert!(answer.contains("message-id=\"1\""), "{answer}");
+    tokio::time::timeout(Duration::from_secs(20), s.close())
+        .await
+        .expect("close outlived its budget")
+        .map_err(|e| e.to_string())
+        .expect("a clean close");
 }
 
 /// **A send after the session's deadline says that nothing was sent** (0.7.0): the
@@ -826,6 +990,56 @@ async fn a_rejected_password_is_its_own_error_and_names_what_the_device_accepts(
             && text.contains("keyboard-interactive"),
         "{text}"
     );
+}
+
+/// **A connection that ends during the login is not a rejected password** (0.8.0).
+/// russh answers the login with a failure that names no method when its session has
+/// ended. That is a connection that ended — `Closed`, or `Io` when the device said
+/// nothing and russh recorded no reason — and no `ssh_auth_failed` is logged. A
+/// device that rejects the password is `AuthRejected`, in the test above.
+#[tokio::test]
+async fn a_connection_that_ends_during_the_login_is_not_a_rejected_password() {
+    let device = Device::DropsTheConnectionAtTheLogin;
+    let opts = start(device, Timeouts::default()).await;
+    let result = tokio::time::timeout(Duration::from_secs(20), RusshTransport::connect(&opts))
+        .await
+        .expect("connect outlived its budget");
+    match result {
+        Err(NetconfError::Transport(TransportError::Closed { .. } | TransportError::Io(_))) => {}
+        Err(e) => panic!("expected a connection that ended, got {e}"),
+        Ok(_) => panic!("a device that dropped the connection let the login through"),
+    }
+    let events = events_for(device.username());
+    assert!(
+        events.iter().any(|e| e == "ssh_connect"),
+        "nothing was captured: {events:?}"
+    );
+    assert!(!events.iter().any(|e| e == "ssh_auth_failed"), "{events:?}");
+}
+
+/// **A rejection that names no method is `AuthRejected`** (0.8.0), with an empty
+/// list: russh ends its own session after such an answer, for want of a method to
+/// try, and the answer is still the device's rejection of the password.
+#[tokio::test]
+async fn a_rejection_that_names_no_method_is_auth_rejected() {
+    let device = Device::RejectsPasswordNamingNoMethod;
+    let opts = start(device, Timeouts::default()).await;
+    let result = tokio::time::timeout(Duration::from_secs(20), RusshTransport::connect(&opts))
+        .await
+        .expect("connect outlived its budget");
+    match result {
+        Err(NetconfError::Transport(TransportError::AuthRejected {
+            username,
+            remaining_methods,
+            partial_success,
+        })) => {
+            assert_eq!(username, device.username());
+            assert!(remaining_methods.is_empty(), "{remaining_methods:?}");
+            assert!(!partial_success);
+        }
+        Err(e) => panic!("expected AuthRejected, got {e}"),
+        Ok(_) => panic!("the device rejected the password, and connect went on"),
+    }
 }
 
 /// **A device that presents another key than the pinned one is refused as
