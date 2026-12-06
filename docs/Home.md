@@ -38,6 +38,7 @@ knowing every quirk.
 
 **[How to use netconf](Usage.md)** shows how each of them is done, with examples.
 **[API](API.md)** is the contract — the whole public surface, precise enough to reimplement from.
+**[The specification](../spec/README.md)** says what netconf is for, how it is built, and why.
 
 **[The filter](Filter.md)** is worth a read of its own. It is the built-in boundary for what can be
 changed on a box at all — and probably the reason you want netconf instead of speaking NETCONF

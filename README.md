@@ -139,6 +139,7 @@ public names in the code are in the document; it cannot tell whether a sentence 
 [`docs/Usage.md`](docs/Usage.md) is the guide, with the rest of the examples;
 [`docs/Filter.md`](docs/Filter.md) documents the filter rules.
 [`DEVELOPMENT.md`](DEVELOPMENT.md) says how the code is laid out and the rules a change follows.
+[`spec/`](spec/README.md) says what the crate is for, how it is built and why: the specification.
 
 ## What the crate does not do
 

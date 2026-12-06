@@ -55,6 +55,12 @@ Every notable change to this crate is recorded here. The format follows
   the texts beside them do. `docs/API.md` names one more known limit of the secret filter: a secret
   known only by the name of its element is not hidden inside a device's error.
 
+### Added
+
+- 2026-12-06 — `spec/`, a specification of the crate: what it is for, its principles and structure,
+  and the choices with their reasons, in six documents and an index. It holds no code; `docs/API.md`
+  stays the contract.
+
 ### Changed
 
 - 2026-12-06 — The version is 0.8.0-rc4, a fourth release candidate. The contract in `docs/API.md`
