@@ -7,6 +7,23 @@ Every notable change to this crate is recorded here. The format follows
 > **Note:** before 1.0 the API can change between minor versions. `docs/API.md` names the
 > version its contract applies from, and that number moves only when the public surface does.
 
+## [0.8.0-rc5] — 2026-12-10
+
+### Security
+
+- 2026-12-10 — The lockfile has p521 0.14.1, the fix for RUSTSEC-2026-0662, a fault that can leak a
+  private key used with that crate's digest and prehash signing interfaces. p521 comes in with
+  russh. netconf signs nothing: it logs in with a password, and uses the curve for the key exchange
+  and to check a host key.
+
+### Changed
+
+- 2026-12-10 — The version is 0.8.0-rc5, a fifth release candidate. The crate requires krypto
+  0.10.0-rc4, so a caller asks for `krypto = "0.10.0-rc4"`; 0.8.0-rc4 named 0.10.0-rc3. What netconf
+  uses from krypto is unchanged in it. The contract in `docs/API.md` still applies from 0.8.0-rc3.
+- 2026-12-10 — The rest of the lockfile is at the newest versions. Of what it had, ecdsa 0.17.0 and
+  serde 1.0.229 are yanked.
+
 ## [0.8.0-rc4] — 2026-12-06
 
 ### Security
