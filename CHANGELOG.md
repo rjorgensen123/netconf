@@ -21,6 +21,9 @@ Every notable change to this crate is recorded here. The format follows
   Before a confirmed commit, a `Protocol` error from the history read begins `the commit history
   could not be read before the confirmed commit, and nothing was committed`. An empty
   `<commit-information/>` is still a device that has not committed.
+- 2026-12-14 — A field of an `<rpc-error>` was closed by the first end tag of its own name, so an
+  element of that name nested in it ended the field early, and a fatal error could be read as a
+  warning. A field is closed by its own end tag only.
 
 ### Changed
 

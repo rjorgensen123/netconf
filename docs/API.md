@@ -1728,7 +1728,8 @@ parts joined with ` · `, so `<error-info><bad-element>unit</bad-element></error
 `bad-element: unit` and a lock's `<session-id>7</session-id>` reads `session-id: 7`; a
 `<bad-element>` or `<bad-attribute>` straight under `<rpc-error>` reads the same. Markup inside
 any other field stays part of its text, and a field name nested inside an open field does not
-start a new one:
+start a new one. A field is closed by its own end tag only, so an element of the field's own name
+nested in it does not end it (0.8.0):
  `bad <bad-element>unit</bad-element> here` reads as `bad unit here`.
 
 **Nothing in an `<rpc-error>` is dropped**. A child that is none of the fields —

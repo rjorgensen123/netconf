@@ -355,6 +355,55 @@ fn a_known_field_nested_in_another_does_not_empty_it() {
     }
 }
 
+/// **A field is closed by its own end tag, as the XML nests (0.8.0).** An element
+/// with the field's own name inside it is part of the field, and a self-closing one
+/// closes nothing.
+#[test]
+fn a_field_name_nested_in_its_own_field_does_not_close_it() {
+    let message = "<rpc-reply><rpc-error><error-message>outer \
+                   <error-message>inner</error-message>\
+                   <error-severity>warning</error-severity> tail</error-message>\
+                   </rpc-error></rpc-reply>";
+    match netconf::rpc::parse_rpc_reply(message) {
+        Err(netconf::NetconfError::Device(d)) => {
+            assert_eq!(d.message.as_deref(), Some("outer innerwarning tail"));
+            assert_eq!(d.severity, None);
+            assert!(d.other.is_empty(), "{:?}", d.other);
+        }
+        other => panic!("message: expected a Device error, got {other:?}"),
+    }
+    let info = "<rpc-reply><rpc-error><error-info>\
+                <error-info>nested</error-info><bad-element>unit</bad-element>\
+                </error-info></rpc-error></rpc-reply>";
+    match netconf::rpc::parse_rpc_reply(info) {
+        Err(netconf::NetconfError::Device(d)) => {
+            assert_eq!(
+                d.info.as_deref(),
+                Some("error-info: nested · bad-element: unit")
+            );
+            assert!(d.other.is_empty(), "{:?}", d.other);
+        }
+        other => panic!("info: expected a Device error, got {other:?}"),
+    }
+    let detail = "<rpc-reply><rpc-error><detail><detail>a</detail>\
+                  <error-tag>injected</error-tag></detail></rpc-error></rpc-reply>";
+    match netconf::rpc::parse_rpc_reply(detail) {
+        Err(netconf::NetconfError::Device(d)) => {
+            assert_eq!(d.tag, None);
+            assert_eq!(d.other, [("detail".to_string(), "ainjected".to_string())]);
+        }
+        other => panic!("detail: expected a Device error, got {other:?}"),
+    }
+    let empty = "<rpc-reply><rpc-error><error-message>before <error-message/>after\
+                 </error-message></rpc-error></rpc-reply>";
+    match netconf::rpc::parse_rpc_reply(empty) {
+        Err(netconf::NetconfError::Device(d)) => {
+            assert_eq!(d.message.as_deref(), Some("before after"));
+        }
+        other => panic!("self-closing: expected a Device error, got {other:?}"),
+    }
+}
+
 /// **Every `<rpc-error>` in a reply is reported, not only the first.** The first
 /// error is the `Device` error; every other — further errors and warnings, in the
 /// device's order — is in its `also`. They used to be dropped.

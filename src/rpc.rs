@@ -438,6 +438,9 @@ struct OpenField {
     field: Field,
     /// The element that opened the field; only its own end tag closes it.
     name: Vec<u8>,
+    /// How many elements are open inside the field, so that an end tag of the
+    /// field's own name nested in it does not close it (0.8.0).
+    nested: usize,
     /// For `Info`: the elements open inside it, outermost first, so its text keeps
     /// their names (0.5.13). `bad-element` opening the field directly is the first.
     path: Vec<String>,
@@ -663,10 +666,11 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     // Inside `error-info` the nested names are kept (0.5.13).
                     match cur_field.as_mut() {
                         Some(open) if matches!(open.field, Field::Info) => {
+                            open.nested += 1;
                             open.flush_info(&mut cur, &mut gathered)?;
                             open.path.push(String::from_utf8_lossy(name).into_owned());
                         }
-                        Some(_) => {}
+                        Some(open) => open.nested += 1,
                         None => {
                             take_loose(&mut de, &mut loose, &mut gathered)?;
                             // A child that is not one of the known fields is kept by
@@ -681,6 +685,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                             cur_field = Some(OpenField {
                                 field,
                                 name: name.to_vec(),
+                                nested: 0,
                                 path,
                                 parts: Vec::new(),
                             });
@@ -732,6 +737,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                             let open = OpenField {
                                 field,
                                 name: name.to_vec(),
+                                nested: 0,
                                 path: Vec::new(),
                                 parts: Vec::new(),
                             };
@@ -848,7 +854,9 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                 } else if in_error {
                     // Only the element that opened the field closes it. Any other
                     // end tag belongs to markup nested inside, and the field goes on.
-                    let closes = cur_field.as_ref().is_some_and(|open| open.name == name);
+                    let closes = cur_field
+                        .as_ref()
+                        .is_some_and(|open| open.nested == 0 && open.name == name);
                     if closes {
                         if let Some(mut open) = cur_field.take() {
                             let value = if matches!(open.field, Field::Info) {
@@ -862,12 +870,14 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                             set_field(&mut de, &open, value, &mut gathered)?;
                             de.other.append(&mut within_field);
                         }
-                    } else if let Some(open) = cur_field.as_mut()
-                        && matches!(open.field, Field::Info)
-                        && open.path.last().is_some_and(|n| n.as_bytes() == name)
-                    {
-                        open.flush_info(&mut cur, &mut gathered)?;
-                        open.path.pop();
+                    } else if let Some(open) = cur_field.as_mut() {
+                        open.nested = open.nested.saturating_sub(1);
+                        if matches!(open.field, Field::Info)
+                            && open.path.last().is_some_and(|n| n.as_bytes() == name)
+                        {
+                            open.flush_info(&mut cur, &mut gathered)?;
+                            open.path.pop();
+                        }
                     }
                 } else {
                     let had_child = outside.pop().unwrap_or(true);
