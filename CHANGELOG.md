@@ -15,6 +15,12 @@ Every notable change to this crate is recorded here. The format follows
   because the XML reader skips the mark, and went out with the mark inside `<rpc>`. It is refused
   now, with nothing sent: `the request is not one request, and was not sent: it begins with a byte
   order mark, which a NETCONF message does not have`.
+- 2026-12-14 — **Breaking for some callers.** `commit_confirmed` took a reply to its history request
+  that held no `<commit-information>` for a device that has not committed, and sent the commit. Such
+  a reply is `Protocol` now, and a `<commit-history>` outside `<commit-information>` is no entry.
+  Before a confirmed commit, a `Protocol` error from the history read begins `the commit history
+  could not be read before the confirmed commit, and nothing was committed`. An empty
+  `<commit-information/>` is still a device that has not committed.
 
 ### Changed
 

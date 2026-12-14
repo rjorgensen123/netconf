@@ -387,7 +387,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
     }
 
     /// [`read_commit_history`](Self::read_commit_history), for a device that may
-    /// not have committed yet: no entry is no error.
+    /// not have committed yet: no entry is no error. An empty
+    /// `<commit-information/>` is a device that has not committed; a reply without
+    /// `<commit-information>` is `Protocol` (0.8.0) — see [`commit_entries`].
     async fn read_commit_entries(&mut self) -> Result<Vec<CommitEntry>, NetconfError> {
         let xml = self
             .rpc_raw("<get-commit-information/>", ReplyBudget::PerRpc)
@@ -460,7 +462,11 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// confirms it is not checked against it. A record an earlier
     /// `commit_confirmed` on this session left stays, and the next `commit` is
     /// checked against that one; the error's text says so (0.8.0). A history that
-    /// cannot be read before the commit fails the call with nothing committed.
+    /// cannot be read before the commit fails the call with nothing committed, and a
+    /// `Protocol` error from that read says that nothing was committed (0.8.0). A reply
+    /// without `<commit-information>` — only `<ok/>`, only a warning — is such a
+    /// history (0.8.0); an empty `<commit-information/>` is a device that has not
+    /// committed.
     ///
     /// `minutes` is 1 to 65535 (0.8.0), the range Juniper documents: any other is refused
     /// as [`Policy`](NetconfError::Policy) before anything is sent, under every
@@ -501,8 +507,21 @@ impl<T: NetconfTransport> NetconfSession<T> {
             "<commit-configuration>{sync}<confirmed/><confirm-timeout>{minutes}</confirm-timeout>{log}</commit-configuration>"
         );
         // What the device's last commit is before this one (0.7.0), to tell this
-        // one by afterwards. Nothing is committed if it cannot be read.
-        let before = self.read_commit_entries().await?;
+        // one by afterwards. Nothing is committed if it cannot be read, and a
+        // `Protocol` error says so (0.8.0).
+        let before = match self.read_commit_entries().await {
+            Ok(before) => before,
+            Err(NetconfError::Protocol { detail, received }) => {
+                return Err(NetconfError::Protocol {
+                    detail: format!(
+                        "the commit history could not be read before the confirmed commit, and \
+                         nothing was committed: {detail}"
+                    ),
+                    received,
+                });
+            }
+            Err(error) => return Err(error),
+        };
         let reply = self.send_commit(&inner).await?;
         // The commit is live. A failure to read the record is reported as coming
         // after it, with the device's answer to the commit (0.5.13).
@@ -907,7 +926,12 @@ fn date_time_seconds(e: &BytesStart<'_>) -> Option<String> {
 }
 
 /// The `<commit-history>` entries of a `<get-commit-information>` reply, in the
-/// device's order — the newest first. None, for a device that has not committed.
+/// device's order — the newest first. Only a `<commit-history>` inside
+/// `<commit-information>` is an entry (0.8.0), and an empty `<commit-information/>`
+/// is a device that has not committed: no entries.
+///
+/// A reply without `<commit-information>` — only `<ok/>`, only a warning — is not a
+/// commit history (0.8.0): it is `Protocol`, carrying the reply.
 ///
 /// What a `Protocol` error quotes of the document goes through `filter`, then is
 /// made printable (0.5.13).
@@ -916,6 +940,10 @@ fn commit_entries(
     filter: crate::rpc::Filter<'_>,
 ) -> Result<Vec<CommitEntry>, NetconfError> {
     let mut reader = Reader::from_str(xml);
+    // Whether the reply holds a `<commit-information>`, and how many are open where
+    // the reader stands: only the entries inside one are entries (0.8.0).
+    let mut has_information = false;
+    let mut information_open: usize = 0;
     let mut in_entry = false;
     let mut field: Option<String> = None;
     let mut value = String::new();
@@ -949,7 +977,13 @@ fn commit_entries(
             Ok(Event::Eof) => break,
             Ok(Event::Start(e)) => {
                 let name = e.local_name().as_ref().to_owned();
-                if !in_entry && local_eq(name.as_bytes(), b"commit-history") {
+                if !in_entry && local_eq(name.as_bytes(), b"commit-information") {
+                    has_information = true;
+                    information_open += 1;
+                } else if !in_entry
+                    && information_open > 0
+                    && local_eq(name.as_bytes(), b"commit-history")
+                {
                     in_entry = true;
                 } else if in_entry && field.is_none() {
                     take_loose(&mut loose, &mut fields);
@@ -965,7 +999,12 @@ fn commit_entries(
             // left the next one to be taken for the last commit.
             Ok(Event::Empty(e)) => {
                 let name = e.local_name().as_ref().to_owned();
-                if !in_entry && local_eq(name.as_bytes(), b"commit-history") {
+                if !in_entry && local_eq(name.as_bytes(), b"commit-information") {
+                    has_information = true;
+                } else if !in_entry
+                    && information_open > 0
+                    && local_eq(name.as_bytes(), b"commit-history")
+                {
                     entries.push(CommitEntry { fields: Vec::new() });
                 } else if in_entry && field.is_none() {
                     take_loose(&mut loose, &mut fields);
@@ -1019,8 +1058,20 @@ fn commit_entries(
                     in_entry = false;
                 }
             }
+            Ok(Event::End(e))
+                if local_eq(e.local_name().as_ref().as_bytes(), b"commit-information") =>
+            {
+                information_open = information_open.saturating_sub(1);
+            }
             Ok(_) => {}
         }
+    }
+    if !has_information {
+        return Err(NetconfError::protocol_with(
+            "commit information: the reply has no <commit-information> — the device has not \
+             given its commit history",
+            xml,
+        ));
     }
     Ok(entries)
 }

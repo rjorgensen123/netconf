@@ -2148,6 +2148,107 @@ async fn a_confirmed_commit_records_its_own_commit_and_nothing_else() {
     assert!(!sent_str(&log).contains("<commit-configuration"));
 }
 
+/// The detail a reply without `<commit-information>` is refused with (0.8.0).
+const NO_COMMIT_INFORMATION: &str = "commit information: the reply has no <commit-information> \
+     — the device has not given its commit history";
+
+/// What `commit_confirmed` puts before the reader's detail when the history before the
+/// commit cannot be read (0.8.0).
+const NOTHING_COMMITTED: &str = "the commit history could not be read before the confirmed \
+     commit, and nothing was committed: ";
+
+/// **A reply without `<commit-information>` is no commit history** (0.8.0). Before the
+/// confirmed commit, a reply that holds only `<ok/>`, only a warning, or a
+/// `<commit-history>` outside any `<commit-information>` is not a device that has not
+/// committed: the call is `Protocol`, saying that nothing was committed, carrying the
+/// reply, and the commit is not sent.
+#[tokio::test]
+async fn a_history_without_commit_information_before_a_confirmed_commit_commits_nothing() {
+    for (body, carried) in [
+        ("<ok/>", "<ok/>"),
+        (
+            "<rpc-error><error-severity>warning</error-severity>\
+             <error-message>statement has no effect</error-message></rpc-error>",
+            "statement has no effect",
+        ),
+        (
+            "<commit-history><sequence-number>0</sequence-number><user>other</user>\
+             </commit-history>",
+            "<user>other</user>",
+        ),
+    ] {
+        let reply = eom(&format!(
+            "<rpc-reply xmlns=\"{BASE_1_0}\">{body}</rpc-reply>"
+        ));
+        let (mut s, log) = session(vec![reply]).await;
+        match s.commit_confirmed(5, None).await {
+            Err(NetconfError::Protocol { detail, received }) => {
+                assert_eq!(
+                    detail,
+                    format!("{NOTHING_COMMITTED}{NO_COMMIT_INFORMATION}")
+                );
+                assert!(received.is_some_and(|r| r.contains(carried)), "{body}");
+            }
+            other => panic!("{body}: expected Protocol, got {other:?}"),
+        }
+        assert!(!sent_str(&log).contains("<commit-configuration"), "{body}");
+    }
+}
+
+/// **`commit_history` refuses a reply without `<commit-information>`** (0.8.0), as
+/// `Protocol` carrying the reply. A `<commit-history>` outside `<commit-information>` is
+/// no entry, also beside one: the reply has no first entry.
+#[tokio::test]
+async fn commit_history_refuses_a_reply_without_commit_information() {
+    let (mut s, _log) = session(vec![ok_reply_any()]).await;
+    match s.commit_history().await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(detail, NO_COMMIT_INFORMATION);
+            assert!(received.is_some_and(|r| r.contains("<ok/>")));
+        }
+        other => panic!("expected Protocol, got {other:?}"),
+    }
+
+    let (mut s, _log) = session(vec![eom(&format!(
+        "<rpc-reply xmlns=\"{BASE_1_0}\"><commit-information/><commit-history>\
+         <sequence-number>0</sequence-number><user>other</user></commit-history></rpc-reply>"
+    ))])
+    .await;
+    match s.commit_history().await {
+        Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+            detail,
+            "commit information: the reply has no <commit-history> entry — the device has not \
+             said what its last commit is"
+        ),
+        other => panic!("expected Protocol, got {other:?}"),
+    }
+}
+
+/// **After the confirmed commit, a reply without `<commit-information>` is
+/// `CommittedThenFailed`** (0.8.0): the commit is live, and the inner error has the
+/// reader's detail.
+#[tokio::test]
+async fn a_history_without_commit_information_after_a_confirmed_commit_is_committed_then_failed() {
+    let (mut s, _log) = session(vec![
+        info_before(),
+        commit_results("<commit-success/>"),
+        ok_reply_any(),
+    ])
+    .await;
+    match s.commit_confirmed(5, None).await {
+        Err(NetconfError::CommittedThenFailed { reply, error }) => {
+            assert!(reply.contains("<commit-success/>"), "{reply}");
+            match *error {
+                NetconfError::Protocol { detail, .. } => {
+                    assert_eq!(detail, NO_COMMIT_INFORMATION)
+                }
+                other => panic!("expected Protocol inside, got {other:?}"),
+            }
+        }
+        other => panic!("expected CommittedThenFailed, got {other:?}"),
+    }
+}
+
 /// **A confirmed commit the session cannot tell as its own says what holds**
 /// (0.8.0): nothing is recorded for it, and the record an earlier
 /// `commit_confirmed` on the session left stays, as its text says.

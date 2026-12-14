@@ -732,7 +732,15 @@ commit before it: <entry>. The last commit now:
 <entry>. Nothing is recorded for it, so the commit that confirms it is not checked against it; a
 record an earlier `commit_confirmed` on this session left stays``. The next `commit` is checked
 against that record; with none, the commit that confirms is not checked. A history that
-cannot be read before the commit fails the call with nothing committed. The record is the first `<commit-history>` entry's
+cannot be read before the commit fails the call with nothing committed, and a `Protocol` error
+from that read says so (0.8.0): its text is ``the commit history could not be read before the
+confirmed commit, and nothing was committed: <detail>``, `<detail>` being the read's own, with the
+same `received`. Any other error from that read comes as it is. A reply without
+`<commit-information>` — only `<ok/>`, or only a warning — is such a history (0.8.0), and
+`<detail>` is then `commit information: the reply has no <commit-information> — the device has not
+given its commit history`. Only a `<commit-history>` inside `<commit-information>` is an entry,
+and an empty `<commit-information/>` is a device that has not committed.
+The record is the first `<commit-history>` entry's
 fields, `name=value`, each text with its whitespace collapsed — one space for each run, none at
 either end — joined with ` · `, with the `junos:seconds` on `<date-time>` as the field
 `seconds` after it — `date-time=2026-10-03 10:00:00 UTC · seconds=1791021600`, the commit's time as
@@ -821,7 +829,10 @@ newest), `user`, `client`, `date-time` and `log` — and `seconds`, the `junos:s
 `<date-time>`. `fields()` gives them all; `sequence_number()`, `user()`, `client()`,
 `date_time()`, `seconds()` and `log()` give the one named, `None` when the device left it out. It
 is a read, refused without a policy; every text comes as the policy lets it through, then made
-printable. A reply without a first entry is `Protocol`. The crate reads what the device holds and
+printable. A reply without a first entry is `Protocol`; when it holds no `<commit-information>`
+at all, the text is `commit information: the reply has no <commit-information> — the device has
+not given its commit history` (0.8.0), and only a `<commit-history>` inside `<commit-information>`
+is an entry. The crate reads what the device holds and
 judges nothing: a commit that took effect is in it, with the user it was made as, and the
 consumer knows what it sent.
 
