@@ -16,6 +16,8 @@ Every notable change to this crate is recorded here. The format follows
   0.8.0-rc5 named krypto 0.10.0-rc4. What netconf uses from krypto is unchanged in it. The contract
   in `docs/API.md` still applies from 0.8.0-rc3.
 - 2026-12-14 — The lockfile is at the newest versions, tokio 1.54.2 among them.
+- 2026-12-14 — `docs/Reviews.md` lists the three reviews of 0.8.0-rc4 and 0.8.0-rc5, and no longer
+  says which reviews were read only.
 
 ## [0.8.0-rc5] — 2026-12-10
 
