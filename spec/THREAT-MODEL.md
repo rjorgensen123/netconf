@@ -127,9 +127,10 @@ Each promise is given with the condition it holds under, and the document that e
 
 - **A device cannot make netconf hold an unbounded amount of data or wait without limit:** a
   message, the number of chunks it comes in, what the errors and the commit history of one reply
-  hold, what its hello holds, the error-stream text, the login banner and data after the close each
-  have a fixed upper bound, every single wait has its limit, and nothing is sent or read past the
-  session's deadline. Time is kept by netconf's own SSH transport (SPEC-answers, SPEC-transport).
+  hold, what its hello holds, the length of a line the read filter reads, the error-stream text,
+  the login banner and data after the close each have a fixed upper bound, every single wait has
+  its limit, and nothing is sent or read past the session's deadline. Time is kept by netconf's
+  own SSH transport (SPEC-answers, SPEC-transport).
 - **Nothing a device sends makes netconf fail abruptly, and nothing missing is read as an
   answer:** what cannot be read is an error that says so, with what the device sent beside it, and
   where netconf reads something out of a reply, such as the diff or the commit history, a reply
@@ -280,4 +281,4 @@ Outside netconf:
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
 | 0.1 | 2026-12-14 | Corrected: what the events name of a connection |
-| 0.1 | 2026-12-14 | Added: the bounds on the commit history and on the hello |
+| 0.1 | 2026-12-14 | Added: the bounds on the commit history, on the hello and on the length of a line the read filter reads |

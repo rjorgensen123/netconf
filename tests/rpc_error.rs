@@ -818,14 +818,16 @@ fn what_one_hello_holds_is_bounded() {
     use netconf::rpc::parse_hello_capabilities;
     // Each open `<a>` counts as a list of bytes, 24 bytes on a 64-bit target, and its
     // name twice, so about 40 300 of them pass 1 MiB; 100 000, 300 KB of hello, pass it
-    // on a 32-bit target as well.
-    let nested = format!("<hello>{}", "<a>".repeat(100_000));
+    // on a 32-bit target as well. Both hellos are written on lines far shorter than the
+    // longest line the filter reads, so the hello they carry is read and not hidden; the
+    // line breaks between elements count for nothing.
+    let nested = format!("<hello>{}", vec!["<a>".repeat(1000); 100].join("\n"));
     // Each capability counts its element, its text as it is read and the string it is
     // kept as, about 70 bytes on a 64-bit target, so about 15 200 of them pass 1 MiB;
     // 40 000, 1 MB of hello, pass it on a 32-bit target as well.
     let many = format!(
-        "<hello><capabilities>{}</capabilities></hello>",
-        "<capability>u</capability>".repeat(40_000)
+        "<hello><capabilities>\n{}\n</capabilities></hello>",
+        vec!["<capability>u</capability>".repeat(1000); 40].join("\n")
     );
     for hello in [&nested, &many] {
         match parse_hello_capabilities(hello) {

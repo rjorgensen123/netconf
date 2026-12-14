@@ -54,12 +54,11 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   and the raw `rpc`:
   `what_the_device_returns_is_redacted_unless_the_policy_allows_secrets` in `tests/junos.rs`, which
   fails when a `$9$` password comes back as it was. Its time grows with its input. Guards, for
-  eight inputs whose time grew with their square:
+  seven inputs whose time grew with their square:
   `a_run_of_open_angle_brackets_is_read_in_linear_time`,
   `a_run_of_closing_tag_starts_is_read_in_linear_time`,
   `deep_xml_over_many_lines_is_read_in_linear_time`,
   `deep_text_blocks_over_many_lines_are_read_in_linear_time`,
-  `many_secret_elements_left_open_on_one_line_are_read_in_linear_time`,
   `many_statements_before_many_tags_are_read_in_linear_time`,
   `end_tags_that_close_nothing_are_read_in_linear_time` and
   `end_tags_that_close_nothing_over_many_lines_are_read_in_linear_time` in `tests/redact.rs`, which
@@ -118,15 +117,17 @@ against the code, and the checks (`check_target`, `Timeouts::validate`, the comm
 errors gather more than 1 MiB of the device's text and a fixed cost per error and per entry, a
 commit history in one reply that holds more than 1 MiB of the device's text and names and a fixed
 cost per entry and per field, a hello whose elements and capabilities hold more than 1 MiB of names
-and text and a fixed cost per element and per capability, a commit comment over
+and text and a fixed cost per element and per capability, a reply that holds a line longer than
+256 KiB, the most the read filter reads in one line, when the policy filters (wherever else the
+filter meets such a line, it and everything after it are one marker), a commit comment over
 `MAX_COMMIT_COMMENT` characters, a confirm timeout outside 1 to 65535 minutes, port 0, and
 `Timeouts` with a ceiling outside one to ten minutes. Capped, and the text says so: the device's
 stderr at 4096 bytes a session, the login banner at 4096 bytes, and what it sends after the close
 at `DEFAULT_MAX_MESSAGE`. Among inputs with no length limit: the host and the
 username (checked for being empty and for control characters, the host for whitespace too), a set
 payload, a filter, a command and the raw `rpc` request. Guards, for the message size, the chunk
-count, the chunk size, the errors of one reply, the commit history of one reply, the hello and the
-commit comment:
+count, the chunk size, the errors of one reply, the commit history of one reply, the hello, the
+line the read filter reads and the commit comment:
 `chunked_over_max_gives_protocol`, `eom_without_terminator_over_max_gives_protocol` and
 `a_whole_eom_message_over_max_gives_protocol` in `tests/framing.rs`, which fail when a decoder
 lets a chunk or a message past the cap it was given through (they set a small cap; the 64 MiB
@@ -141,7 +142,21 @@ the fixed cost per error and per entry, is not refused as `Protocol`;
 elements or by very many capabilities, is not refused as `Protocol` with the bound's text, or an
 ordinary hello is not read as before; `commit_history_refuses_a_history_past_the_bound` in
 `tests/junos.rs`, which fails when a history past the bound through many empty elements is not
-refused as `Protocol`, or when 50 ordinary entries are not read as before; and
+refused as `Protocol`, or when 50 ordinary entries are not read as before;
+`a_reply_with_a_line_past_the_filters_bound_is_refused_unless_secrets_are_allowed` there, which
+fails when a reply with a line one byte past the bound is not refused as `Protocol` with the
+bound's text and the filter's marker in place of the line, for `get_configuration` and the raw
+`rpc`, or is not returned whole under `allow_secrets`;
+`a_line_past_the_bound_and_what_follows_it_are_one_marker` in `tests/redact.rs`, which fails when
+a line one byte past the bound and what follows it are not one marker with the line's length, or
+a second pass changes it;
+`a_line_past_the_bound_inside_something_secret_is_the_ordinary_marker` there, which fails when
+such a line in a secret element left open or a private-key block is not the ordinary marker, or
+after a certificate block or ordinary lines is not the marker with the line's length, or a second
+pass changes either; `a_line_of_exactly_the_bound_is_read` there, which fails when a line of
+exactly the bound, or the line after it, is not read as any line is;
+`a_line_past_the_bound_is_hidden_in_linear_time` there, which fails when 16 MB on one line takes
+five seconds or more; and
 `a_commit_comment_is_at_most_512_characters` in
 `tests/junos.rs`, which fails when a comment over the limit is not refused, or is sent.
 

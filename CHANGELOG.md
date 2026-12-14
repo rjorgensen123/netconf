@@ -30,6 +30,12 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-14 — What the commit history of one reply may hold, and what one hello may hold, is
   bounded at 1 MiB each, and a reply or a hello past it is refused as `Protocol`. One made of empty
   or open elements made the reader hold many times its length.
+- 2026-12-14 — **Breaking for some callers.** The secret filter reads no line longer than 256 KiB:
+  it holds about a hundred times a line while it reads it, so one long line could take gigabytes.
+  Under a policy that filters, a reply that holds such a line is refused as `Protocol`, and the
+  session sends nothing more. Wherever else the filter runs (the device's text inside an error, a
+  diff, `redact_secrets`), the line and what follows it are replaced by a marker. A certificate on
+  one line grows with post-quantum signatures and can come near this bound.
 
 ### Changed
 

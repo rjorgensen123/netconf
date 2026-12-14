@@ -1381,6 +1381,48 @@ async fn what_the_device_returns_is_redacted_unless_the_policy_allows_secrets() 
     assert!(raw.contains(netconf::REDACTED), "{raw}");
 }
 
+/// **A reply with a line longer than the filter reads is refused** (0.8.0) when the
+/// policy filters, typed read and raw `rpc` alike: `Protocol`, carrying the reply
+/// through the filter, which hides that line and what follows it. Under `allow_secrets`
+/// the filter does not run, and the reply comes whole.
+#[tokio::test]
+async fn a_reply_with_a_line_past_the_filters_bound_is_refused_unless_secrets_are_allowed() {
+    let long = "x".repeat(256 * 1024 + 1);
+    let head = format!("<rpc-reply xmlns=\"{BASE_1_0}\"><output>");
+    let reply = format!("{head}\n{long}\n</output></rpc-reply>");
+    let refused = |result: Result<String, NetconfError>| match result {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "rpc-reply: a line of the reply (262145 B) exceeds the maximum (262144 B) the \
+                 secret filter reads in one line"
+            );
+            assert_eq!(
+                received.as_deref(),
+                Some(
+                    format!(
+                        "{head}\n[SENSITIVE: a line of 262145 B is over the 262144 B netconf's \
+                         filter reads in one line; it and what follows are hidden — \
+                         allow_secrets() on the policy shows them]"
+                    )
+                    .as_str()
+                )
+            );
+        }
+        other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+    };
+    let interfaces = Some("<configuration><interfaces/></configuration>");
+
+    let (mut s, _l) = session(vec![eom(&reply)]).await;
+    refused(s.get_configuration(interfaces).await);
+    let (mut s, _l) = session_without_policy(vec![eom(&reply)]).await;
+    refused(s.rpc("<get-configuration/>").await);
+
+    let (mut s, _l) = session(vec![eom(&reply)]).await;
+    s.set_policy(ConfigPolicy::with_default_floor().allow_secrets());
+    assert!(s.get_configuration(interfaces).await.unwrap() == reply);
+}
+
 /// **The confirming commit is withheld when the device changed** (0.5.12). After a
 /// confirmed commit the session records the device's last commit; the commit that
 /// is to confirm it first reads the commit information again and the candidate's

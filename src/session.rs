@@ -414,7 +414,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
     }
 
     /// Whether the bound policy lets the device's secrets through.
-    fn secrets_allowed(&self) -> bool {
+    pub(crate) fn secrets_allowed(&self) -> bool {
         self.policy.as_ref().is_some_and(|p| p.secrets_allowed())
     }
 
@@ -601,6 +601,25 @@ impl<T: NetconfTransport> NetconfSession<T> {
         let xml = String::from_utf8(reply).map_err(|e| {
             NetconfError::protocol_with("rpc-reply is not valid UTF-8", bytes_as_text(e.as_bytes()))
         })?;
+
+        // A line longer than the filter reads refuses the reply when the policy filters
+        // (0.8.0), before anything else is read of it: the filter would not read the
+        // line, and reaching the bound is never silent. The reply goes with the error,
+        // through the filter, which hides that line and what follows it. Under a policy
+        // that lets the secrets through, the filter does not run and the reply is read
+        // as any is.
+        if !self.secrets_allowed()
+            && let Some(n) = crate::redact::line_past_the_bound(&xml)
+        {
+            return Err(NetconfError::protocol_with(
+                format!(
+                    "rpc-reply: a line of the reply ({n} B) exceeds the maximum ({} B) the \
+                     secret filter reads in one line",
+                    crate::redact::MAX_FILTER_LINE
+                ),
+                xml,
+            ));
+        }
 
         // The reply must be the answer to THIS request.
         //

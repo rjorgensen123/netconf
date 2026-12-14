@@ -266,6 +266,15 @@ or the stored diff would no longer match a fresh one. **Device text is filtered 
 printable**: once its control characters and line breaks are written out as escapes, they are no
 longer the separators the filter reads by, and that order lets secrets through.
 
+**A line longer than the filter reads is not read**: the filter holds many times a line while it
+reads it, so a line may be at most 256 KiB long. Such a line and everything after it in the text
+are replaced by one marker that says how long the line was, or, inside a secret block, by the
+ordinary marker, as any line there is; what stands before it is filtered as any text is. The
+filter carries what it reads from one line to the next and cannot know what an unread line opened
+or closed, so hiding only the line could hide less than the filter would; hiding the rest cannot.
+A session whose policy hides secrets refuses a reply that holds such a line, so the bound is not
+reached in silence.
+
 **Only a deliberate choice lets secrets through**: the secrets grant on the ordinary or the
 read-only policy, or the open policy; an error then carries the secrets its answer would. The policy
 that permits nothing hides them even with the grant, and so does a session with no policy. **Some
@@ -310,3 +319,4 @@ Outside netconf:
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
 | 0.1 | 2026-12-14 | Corrected: what the safety net for marked lines takes |
+| 0.1 | 2026-12-14 | Added: the longest line the read filter reads |

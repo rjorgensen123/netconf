@@ -938,6 +938,40 @@ async fn a_change_built_from_a_stored_diff_compares_the_redacted_diff() {
     }
 }
 
+/// **A fresh diff with a line the filter does not read is drift** (0.8.0), for a change
+/// built from a stored diff. Filtered, both diffs end at that line in a marker that
+/// carries only its length, so a fresh line of the same length with other text read
+/// as the same diff, and the commit went in. The fresh diff is joined from text around
+/// a comment, so no line of the reply itself is over the bound.
+#[tokio::test]
+async fn a_fresh_diff_with_a_line_the_filter_does_not_read_is_drift() {
+    let half = 131_072;
+    let approved = format!("[edit interfaces]\n+ {}", "a".repeat(2 * half));
+    let stored = netconf::redact_secrets(&approved);
+    let fresh_body = format!(
+        "[edit interfaces]\n+ {}<!--\n-->{}",
+        "b".repeat(half),
+        "b".repeat(half)
+    );
+    let (mut s, log) = session(vec![
+        ok_reply(),              // lock
+        diff_reply(&fresh_body), // compare (confirm)
+        ok_reply(),              // discard
+        ok_reply(),              // unlock
+    ])
+    .await;
+    s.lock().await.unwrap();
+    match after_cleanup(
+        s.confirm_commit(&netconf::PreparedChange::from_diff(stored.clone()), "job")
+            .await,
+    ) {
+        Err(NetconfError::Drift { fresh }) => assert!(fresh == stored, "{fresh:.300}"),
+        other => panic!("expected Drift, got {:.300}", format!("{other:?}")),
+    }
+    let sent = sent_str(&log);
+    assert!(!sent.contains("<commit-configuration"), "{sent:.300}");
+}
+
 /// **`confirm_commit` gives back the device's answer to the commit** (0.5.13), as
 /// `commit` does: Junos answers with `<commit-results>`, naming each routing engine
 /// that committed. It returned `()`, and the reply was dropped.

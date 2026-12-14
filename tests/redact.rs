@@ -1960,6 +1960,90 @@ fn a_name_outside_its_context_stays_shown_with_any_separator() {
     }
 }
 
+/// The longest line the filter reads, in bytes (0.8.0).
+const MAX_LINE: usize = 256 * 1024;
+
+/// What the filter gives for a line of `n` bytes, past [`MAX_LINE`], and all that follows
+/// it, outside anything secret.
+fn past_the_bound(n: usize) -> String {
+    format!(
+        "[SENSITIVE: a line of {n} B is over the 262144 B netconf's filter reads in one line; \
+         it and what follows are hidden — allow_secrets() on the policy shows them]"
+    )
+}
+
+/// **A line longer than the filter reads is not read** (0.8.0): it and everything after
+/// it are one marker that says how long the line was, and what stands before it goes
+/// out as it does alone. A secret after the long line goes with it, a second pass
+/// changes nothing, and a text with such a line holds secrets.
+#[test]
+fn a_line_past_the_bound_and_what_follows_it_are_one_marker() {
+    let first = "set system radius-server 192.0.2.1 secret \"$9$firstXYZ\"";
+    let long = "x".repeat(MAX_LINE + 1);
+    let input =
+        format!("{first}\n{long}\nset system tacplus-server 192.0.2.2 secret \"hunter2\"\n");
+    let out = r(&input);
+    assert!(
+        out == format!("{}\n{}", r(first), past_the_bound(MAX_LINE + 1)),
+        "{out:.300}"
+    );
+    assert!(out.contains(REDACTED), "{out:.300}");
+    assert!(
+        !out.contains("firstXYZ") && !out.contains("hunter2"),
+        "{out:.300}"
+    );
+    assert_eq!(r(&out), out, "not idempotent");
+    assert!(contains_secrets(&long));
+}
+
+/// **Inside something secret, a line past the bound is the ordinary marker** (0.8.0), as
+/// any line there is: in a secret element left open and in a private-key block. Anywhere
+/// else, after a certificate block or after ordinary lines, it is the marker that gives
+/// the line's length. Either way a second pass changes nothing.
+#[test]
+fn a_line_past_the_bound_inside_something_secret_is_the_ordinary_marker() {
+    let long = "x".repeat(MAX_LINE + 1);
+    for (before, hidden) in [
+        ("<secret>", REDACTED.to_string()),
+        ("<authentication-key>", REDACTED.to_string()),
+        ("-----BEGIN RSA PRIVATE KEY-----", REDACTED.to_string()),
+        (
+            "-----BEGIN CERTIFICATE-----\nMIIBcertBody\n-----END CERTIFICATE-----",
+            past_the_bound(MAX_LINE + 1),
+        ),
+        (
+            "set system host-name r1\nset system location building b1",
+            past_the_bound(MAX_LINE + 1),
+        ),
+    ] {
+        let out = r(&format!("{before}\n{long}\nset system host-name r2"));
+        assert!(
+            out == format!("{}\n{hidden}", r(before)),
+            "after {before:?}: {out:.300}"
+        );
+        assert_eq!(r(&out), out, "not idempotent after {before:?}");
+    }
+}
+
+/// **A line of exactly the bound is read as any line is** (0.8.0): its secret is hidden
+/// by the ordinary rules, and the line after it is read too.
+#[test]
+fn a_line_of_exactly_the_bound_is_read() {
+    let tail = " secret \"hunter2\";";
+    let line = format!("{}{tail}", "x".repeat(MAX_LINE - tail.len()));
+    assert_eq!(line.len(), MAX_LINE);
+    let input = format!("{line}\nset system host-name r1");
+    let out = r(&input);
+    assert!(
+        out == format!(
+            "{} secret {REDACTED};\nset system host-name r1",
+            "x".repeat(MAX_LINE - tail.len())
+        ),
+        "{:.300}",
+        out.trim_start_matches('x')
+    );
+}
+
 /// How long the filter may take on the inputs below, which are read in a fraction of
 /// that, and took minutes while its time grew with the square of the input.
 const LINEAR_TIME: Duration = Duration::from_secs(5);
@@ -1983,7 +2067,7 @@ fn a_run_of_open_angle_brackets_is_read_in_linear_time() {
 /// Guards that a run of `</` is not read to the next `>` from each `</` (0.8.0).
 #[test]
 fn a_run_of_closing_tag_starts_is_read_in_linear_time() {
-    let inside_a_secret = format!("<secret>\n{}>", "</".repeat(200_000));
+    let inside_a_secret = format!("<secret>\n{}>", "</".repeat(131_071));
     assert_eq!(
         redacted_in_linear_time(&inside_a_secret),
         format!("<secret>\n{REDACTED}")
@@ -2001,18 +2085,6 @@ fn deep_xml_over_many_lines_is_read_in_linear_time() {
 #[test]
 fn deep_text_blocks_over_many_lines_are_read_in_linear_time() {
     let input = format!("{}{}", "a { ".repeat(36_000), "\n".repeat(36_000));
-    assert_eq!(redacted_in_linear_time(&input), input);
-}
-
-/// Guards that the secret elements a line leaves open are not looked up one by one among those
-/// it shows (0.8.0).
-#[test]
-fn many_secret_elements_left_open_on_one_line_are_read_in_linear_time() {
-    let input = format!(
-        "{}{}",
-        "<secret></!>".repeat(40_000),
-        "<cak></!>".repeat(40_000)
-    );
     assert_eq!(redacted_in_linear_time(&input), input);
 }
 
@@ -2044,4 +2116,13 @@ fn end_tags_that_close_nothing_are_read_in_linear_time() {
 fn end_tags_that_close_nothing_over_many_lines_are_read_in_linear_time() {
     let input = format!("{}{}", "<a>".repeat(20_000), "\n</b>".repeat(20_000));
     assert_eq!(redacted_in_linear_time(&input), input);
+}
+
+/// Guards that a line past the bound is not read (0.8.0): 16 MB of empty elements on one
+/// line took half a minute.
+#[test]
+fn a_line_past_the_bound_is_hidden_in_linear_time() {
+    let input = "<a/>".repeat(4 * 1024 * 1024);
+    let out = redacted_in_linear_time(&input);
+    assert!(out == past_the_bound(input.len()), "{out:.300}");
 }

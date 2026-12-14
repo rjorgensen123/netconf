@@ -284,7 +284,14 @@ impl<T: NetconfTransport> NetconfSession<T> {
         let fresh = self.compare_raw().await?;
         let same = match &approved.raw {
             Some(raw) => fresh == *raw,
-            None => self.redacted(fresh.clone()) == approved.diff,
+            // A line the filter does not read ends both filtered diffs in a marker that
+            // carries only its length, so a change in it or after it would compare
+            // equal: under a policy that filters, such a fresh diff is drift, whatever
+            // the texts are (0.8.0).
+            None => {
+                (self.secrets_allowed() || crate::redact::line_past_the_bound(&fresh).is_none())
+                    && self.redacted(fresh.clone()) == approved.diff
+            }
         };
         if !same {
             // The fresh diff goes with the error, as the policy lets it through

@@ -468,6 +468,15 @@ message-id="N">` (N counts from 1 per session) and returns the raw reply. What i
   Each element nested in `<error-info>` carries the names of the elements it stands in, so it is
   the depth of the nesting, or a great many elements, more than the length of the reply, that
   reaches it;
+- a line longer than 256 KiB, 262144 bytes, when the policy does not let the secrets through
+  (0.8.0): the read filter does not read such a line (§7), and the reply is refused once it is
+  known to be UTF-8, before anything in it is read: `rpc-reply: a line of the reply (N B) exceeds
+  the maximum (262144 B) the secret filter reads in one line`, where `N` is the length in bytes of
+  the first such line. A line is what stands between two line breaks (`\n`). `received` passes
+  the filter, so that line and everything after it are one marker there (§7). The session then
+  sends nothing more, as after any reply it cannot read (below). Under a policy that lets the
+  secrets through, the filter does not run and the reply is read as any is. A certificate on one
+  line can come near this bound (§7);
 - XML that does not parse, or is incomplete at the end, or uses an entity other than the five
   predefined ones and character references — anywhere in the reply's text; attribute values are
   not read, so an attribute written against XML's rules makes the reply fail on the
@@ -1009,9 +1018,10 @@ private field for this comparison alone, so a change inside a value the policy r
 too. A change built with `from_diff`, from a diff the consumer stored at approval, has no
 raw text and is compared with the fresh diff filtered under the session's policy. Under a policy
 that lets secrets through nothing is filtered, so a stored `redacted_diff()` of a diff that carries
-secrets never equals it, and every attempt ends as drift. If anything changed in between, the
-consumer gets `NetconfError::Drift { fresh }`, carrying the fresh diff as the policy lets it
-through — redacted as `diff` is.
+secrets never equals it, and every attempt ends as drift. Under a policy that filters, a fresh diff
+with a line the filter does not read (§7) is drift for such a change, whatever the texts are
+(0.8.0). If anything changed in between, the consumer gets `NetconfError::Drift { fresh }`,
+carrying the fresh diff as the policy lets it through — redacted as `diff` is.
 That is the drift guard. A failure in phase 2 before the commit goes in — drift, a refusal from
 the device — discards the candidate and unlocks before the error is returned, so the device is not
 left locked with an unreviewed candidate. A request that got no answer — a timeout, a broken
@@ -1422,9 +1432,27 @@ pub fn contains_secrets(text: &str) -> bool; // would redact_secrets change it? 
 ```
 
 `redact` preserves the **line structure exactly** — line count, indentation, line breaks,
-CRLF. A redacted diff therefore still reads as a diff. It is **idempotent**: a second
+CRLF — as long as no line is longer than it reads (below). A redacted diff therefore still reads
+as a diff. It is **idempotent**: a second
 pass over its own output changes nothing. Each line is read until the rules find nothing more to
 redact in it, and the secret elements a line leaves open are read on the line as it goes out.
+
+**A line longer than 256 KiB**, 262144 bytes, is not read (0.8.0): the filter holds many times a
+line in memory while it reads it. That line and everything after it in the text are replaced by
+one marker, `[SENSITIVE: a line of N B is over the 262144 B netconf's filter reads in one line; it
+and what follows are hidden — allow_secrets() on the policy shows them]`, where `N` is the length
+of the line in bytes; a line is what stands between two line breaks (`\n`). Inside a secret
+element left open or a PEM block whose body is redacted, the marker is `REDACTED`, as for any
+line there, so a second pass leaves it. What stands before the line goes out as it would without
+it. The filter carries what it reads from one line to the next — the secret elements left open,
+the elements open, a PEM block — and cannot know what an unread line opened or closed, so hiding
+only the line could hide less than the filter does; the rest of the text goes with it. This holds
+wherever the filter runs, and `contains_secrets` is `true` for such a text. A session whose
+policy filters refuses a reply that holds such a line (§2); the hello is not refused for one, and
+`hello()` under such a policy hands it over with the marker in its place. A certificate written
+on one line grows with the signature it carries: one with ML-DSA-65 is about 8 kB in base64, and
+a chain of larger post-quantum certificates on one line can come near this bound. A line past it
+is not read, so future certificates can become a problem here: the bound is this one number.
 
 
 **How a line is read**. Each line is read with its XML entities as the characters they

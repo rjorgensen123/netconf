@@ -12,7 +12,8 @@
 //!
 //! ## The design choice: conservative, but structure-preserving
 //!
-//! Redaction replaces the **value**, never the structure. The path, the statement
+//! Redaction replaces the **value**, never the structure, as long as no line is longer
+//! than the filter reads (see [`Redactor::redact`]). The path, the statement
 //! name, the `;`, `{`, `}` and `]`, the `[edit ...]` banners and the Junos annotation
 //! `## SECRET-DATA` all remain, so an operator can still read WHAT is changing —
 //! just not the secret itself. In doubt we redact **too much** rather than too
@@ -55,6 +56,37 @@
 /// hidden because it is sensitive, and how to read it (0.5.11; it was `[REDACTED]`).
 pub const REDACTED: &str =
     "[SENSITIVE: hidden by netconf — allow_secrets() on the policy shows it]";
+
+/// The longest line the filter reads, in bytes (0.8.0): the filter holds many times a
+/// line in memory while it reads it. A line past this is not read: it and what follows
+/// it in the text are hidden, see [`Redactor::redact`], and a session whose policy
+/// filters refuses a reply that holds one.
+///
+/// A certificate written on one line grows with the signature it carries: one with
+/// ML-DSA-65 is about 8 kB in base64, and a chain of larger post-quantum certificates on
+/// one line can come near this bound. A line past it is not read, so future certificates
+/// can become a problem here: the bound is this one number.
+pub(crate) const MAX_FILTER_LINE: usize = 256 * 1024;
+
+/// What a line longer than [`MAX_FILTER_LINE`], and everything after it in the text, are
+/// replaced with outside a secret element and a secret PEM block (0.8.0); `n` is the
+/// length of the line in bytes.
+fn past_the_bound(n: usize) -> String {
+    format!(
+        "[SENSITIVE: a line of {n} B is over the {MAX_FILTER_LINE} B netconf's filter reads \
+         in one line; it and what follows are hidden — allow_secrets() on the policy shows \
+         them]"
+    )
+}
+
+/// The length in bytes of the first line of `text` longer than [`MAX_FILTER_LINE`], if
+/// it has one (0.8.0). A line is what stands between two `\n`, as the filter splits the
+/// text; nothing is built from it.
+pub(crate) fn line_past_the_bound(text: &str) -> Option<usize> {
+    text.split('\n')
+        .map(str::len)
+        .find(|&n| n > MAX_FILTER_LINE)
+}
 
 /// A statement that carries a secret, as Junos writes it (0.5.13). `docs/Filter.md`
 /// lists them with where each is from.
@@ -193,7 +225,16 @@ pub struct Redactor {}
 impl Redactor {
     /// Redact secrets out of configuration, diff or command text.
     /// The line structure — the number of lines, the indentation, the line endings —
-    /// is preserved exactly.
+    /// is preserved exactly, as long as no line is longer than the filter reads.
+    ///
+    /// A line longer than 256 KiB (262144 bytes) is not read (0.8.0): it and
+    /// everything after it in the text are replaced by one marker that gives its length
+    /// in bytes, and what stands before it goes out as it would without it. Inside a
+    /// secret element left open or a PEM block whose body is redacted, the marker is
+    /// [`REDACTED`], as for any line there, so a second pass leaves it. The filter
+    /// carries what it reads from one line to the next — the secret elements left open,
+    /// the elements open, a PEM block — and cannot know what an unread line opened or
+    /// closed, so the lines after it are hidden with it.
     ///
     /// Each line is read with its XML entities as the characters they stand for
     /// (0.5.13), so `&#x24;9&#x24;` is a `$9$` and `authentication-&#107;ey` a
@@ -225,6 +266,18 @@ impl Redactor {
                 out.push('\n');
             }
             first = false;
+            // A line past the bound is not read (0.8.0), and nothing is built for it:
+            // it and the rest of the text are one marker. Inside a secret element or a
+            // secret PEM block it is the marker a line there is replaced by, which a
+            // second pass leaves as it is there too.
+            if raw.len() > MAX_FILTER_LINE {
+                if in_secret_xml.is_empty() && in_pem != Pem::Secret {
+                    out.push_str(&past_the_bound(raw.len()));
+                } else {
+                    out.push_str(REDACTED);
+                }
+                break;
+            }
             // Preserve CRLF: the \r belongs to the line ending, not to the content.
             let (line, cr) = match raw.strip_suffix('\r') {
                 Some(l) => (l, true),

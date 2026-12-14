@@ -359,7 +359,8 @@ stderr, which is redacted whatever the policy. A session with no policy bound re
 
 **The structure stays.** The redaction replaces the value, never the structure: the line count,
 the indentation and the line endings, the statement name, `;`, the braces, the `[edit …]` banners,
-the diff markers and the `## SECRET-DATA` annotation are all kept. A redacted diff is still readable
+the diff markers and the `## SECRET-DATA` annotation are all kept, as long as no line is longer
+than the filter reads (below). A redacted diff is still readable
 as a diff — you can see *which* field changed, not what it changed to. In doubt it redacts too much
 rather than too little.
 
@@ -383,6 +384,14 @@ rather than too little.
 - **the password in a URL** — `scp://user:password@host/path`. The user, the host and the path stay.
 - **anything Junos marks `## SECRET-DATA`** (or `/* SECRET-DATA */`) — a safety net that catches a
   secret leaf even when the list does not know it
+- **a line longer than 256 KiB, and everything after it** — the filter does not read such a line,
+  and cannot know what it opened or closed for the lines after it, so the line and the rest of the
+  text become one marker that gives the line's length: `[SENSITIVE: a line of N B is over the
+  262144 B netconf's filter reads in one line; it and what follows are hidden — allow_secrets() on
+  the policy shows them]`; inside a secret element, or a PEM block whose body is redacted — a key,
+  or a block whose label the filter does not know — the ordinary marker stands, as for any line
+  there. The line count is then not kept, and a session whose policy redacts refuses a reply that
+  holds such a line.
 
 The text is read as XML writes it: an entity is read as the character it stands for, so
 `&#x24;9&#x24;` is a `$9$`, and so is one written with leading zeros; a statement name that is a
