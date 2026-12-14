@@ -18,6 +18,7 @@ use std::time::Duration;
 use netconf::error::{
     ConfirmedCheck, DeviceChanged, DeviceError, NetconfError, SshMessages, TransportError,
 };
+use netconf::session::SessionEnd;
 
 fn text(e: NetconfError) -> String {
     e.to_string()
@@ -313,6 +314,53 @@ fn with_stderr_says_the_error_then_what_the_device_wrote() {
         s,
         "protocol: hello without capabilities; the device sent: <hello/>; the device wrote on \
          stderr: netconf: database locked"
+    );
+}
+
+/// **A `WithReplies` says the error, then the device's answer to each request that
+/// went through**, in the order they were sent.
+#[test]
+fn with_replies_says_the_error_then_each_answer_that_went_through() {
+    let s = text(NetconfError::WithReplies {
+        replies: vec![
+            ("lock", "<rpc-reply><ok/></rpc-reply>".into()),
+            (
+                "load-configuration",
+                "<rpc-reply><load-success/></rpc-reply>".into(),
+            ),
+        ],
+        error: Box::new(timeout("rpc-recv")),
+    });
+    assert_eq!(
+        s,
+        "timeout: rpc-recv after 30s; the device's answer to lock: <rpc-reply><ok/></rpc-reply>; \
+         the device's answer to load-configuration: <rpc-reply><load-success/></rpc-reply>"
+    );
+}
+
+/// **A `CloseFailed` says `close:` and the error, then each warning the session held,
+/// then what the device said over SSH**, as `Closed` does; a warning without a
+/// severity is called a warning.
+#[test]
+fn close_failed_says_the_error_then_the_warnings_then_what_the_device_said_over_ssh() {
+    let s = text(NetconfError::CloseFailed {
+        error: Box::new(timeout("rpc-recv")),
+        end: Box::new(SessionEnd {
+            warnings: vec![DeviceError {
+                tag: Some("operation-failed".into()),
+                message: Some("statement not found".into()),
+                ..DeviceError::default()
+            }],
+            ssh: SshMessages {
+                exit_status: Some(0),
+                ..SshMessages::default()
+            },
+        }),
+    });
+    assert_eq!(
+        s,
+        "close: timeout: rpc-recv after 30s; the session held this warning: operation-failed: \
+         statement not found; the subsystem's exit status: 0"
     );
 }
 

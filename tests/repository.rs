@@ -173,6 +173,36 @@ fn the_dependency_lines_name_this_version() {
     );
 }
 
+/// The krypto version `docs/API.md` states by hand: the text «(krypto X)» stands there
+/// once, and X is the manifest's krypto requirement without its leading `=`.
+#[test]
+fn the_contract_names_the_krypto_version_of_the_manifest() {
+    let (manifest_name, manifest) = manifest();
+    let krypto = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("krypto = \""))
+        .and_then(|rest| rest.split_once('"'))
+        .map(|(requirement, _)| requirement.to_string())
+        .filter(|requirement| !requirement.is_empty())
+        .unwrap_or_else(|| panic!("{manifest_name} has no line `krypto = \"…\"`"));
+    let version = krypto.strip_prefix('=').unwrap_or(&krypto);
+
+    let text = read(API);
+    let stated: Vec<&str> = text
+        .match_indices("(krypto ")
+        .map(|(at, phrase)| {
+            let rest = &text[at + phrase.len()..];
+            rest.split_once(')').map_or(rest, |(before, _)| before)
+        })
+        .collect();
+    assert_eq!(
+        stated,
+        [version],
+        "{API} must state «(krypto {version})» once, the krypto requirement \"{krypto}\" of \
+         {manifest_name} without its `=`; what it states after «(krypto »: {stated:?}"
+    );
+}
+
 #[test]
 fn security_md_names_this_version() {
     let (major, minor) = (

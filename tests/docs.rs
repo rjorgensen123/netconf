@@ -33,28 +33,64 @@ fn mentions(text: &str, name: &str) -> bool {
     })
 }
 
+/// The name one entry of a `pub use` re-exports, with the path in front of it taken
+/// off: `B`, or `C` for `B as C`. An entry that still holds a `::`, a `*` or a `{` is
+/// a form the reader does not read, and is refused. `item` is the whole `pub use`, for
+/// the messages.
+fn reexported_name(entry: &str, item: &str) -> String {
+    assert!(
+        !entry.contains("::") && !entry.contains('*') && !entry.contains('{'),
+        "src/lib.rs: the `pub use` reader does not read the form of the entry `{entry}`: {item}"
+    );
+    let name = entry
+        .split_once(" as ")
+        .map_or(entry, |(_, alias)| alias)
+        .trim();
+    assert!(
+        !name.is_empty(),
+        "src/lib.rs: a `pub use` without a name: {item}"
+    );
+    name.to_string()
+}
+
+/// The names the `pub use` items of `lib` re-export, each read up to its `;`: the last
+/// name of its path, or every name in its braces, each the new name after `as` when
+/// one is written.
+fn pub_use_names(lib: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let mut rest = lib;
+    while let Some(i) = rest.find("pub use ") {
+        rest = &rest[i + 8..];
+        let end = rest
+            .find(';')
+            .unwrap_or_else(|| panic!("src/lib.rs: a `pub use` without a `;`: {rest}"));
+        let item = &rest[..end];
+        if let Some((_, braced)) = item.split_once('{') {
+            let (inner, _) = braced.split_once('}').unwrap_or_else(|| {
+                panic!("src/lib.rs: a `pub use` with a `{{` and no `}}` before its `;`: {item}")
+            });
+            for entry in inner.split(',') {
+                let entry = entry.trim();
+                if !entry.is_empty() {
+                    names.insert(reexported_name(entry, item));
+                }
+            }
+        } else {
+            // The path is everything up to the last `::` before an `as`.
+            let source_end = item.find(" as ").unwrap_or(item.len());
+            let start = item[..source_end].rfind("::").map_or(0, |at| at + 2);
+            names.insert(reexported_name(item[start..].trim(), item));
+        }
+        rest = &rest[end..];
+    }
+    names
+}
+
 /// Every root re-export/const/module, and every `pub fn/const/struct/enum/
 /// trait/type` in the public modules.
 fn pub_names() -> BTreeSet<String> {
-    let mut names = BTreeSet::new();
-
     let lib = read("src/lib.rs");
-    let mut rest = lib.as_str();
-    while let Some(i) = rest.find("pub use ") {
-        rest = &rest[i + 8..];
-        let (Some(open), Some(close)) = (rest.find('{'), rest.find('}')) else {
-            break;
-        };
-        if open < close {
-            for n in rest[open + 1..close].split(',') {
-                let n = n.trim();
-                if !n.is_empty() {
-                    names.insert(n.to_string());
-                }
-            }
-        }
-        rest = &rest[close..];
-    }
+    let mut names = pub_use_names(&lib);
     for line in lib.lines() {
         let l = line.trim_start();
         for p in ["pub mod ", "pub const "] {
@@ -125,6 +161,25 @@ fn every_public_name_is_in_the_contract_docs() {
         assert!(
             names.contains(function),
             "the extractor did not collect the function {function} — is it broken?"
+        );
+    }
+    // The `pub use` reader is asked on its own: on a text that holds each form it
+    // reads, and on `src/lib.rs` for two re-exports without braces, which the scan of
+    // the modules finds too.
+    let forms = "pub use one::Plain;\n\
+                 pub use two::Original as Renamed;\n\
+                 pub use three::{\n    First,\n    Second,\n};\n\
+                 pub use four::{Kept, Inner as Outer};\n";
+    assert_eq!(
+        pub_use_names(forms),
+        BTreeSet::from(["Plain", "Renamed", "First", "Second", "Kept", "Outer"].map(String::from)),
+        "the `pub use` reader misread its own forms — is it broken?"
+    );
+    let reexported = pub_use_names(&read("src/lib.rs"));
+    for name in ["PreparedChange", "NetconfSession"] {
+        assert!(
+            reexported.contains(name),
+            "the `pub use` reader did not collect {name} — is it broken?"
         );
     }
     // One document, so no loop: clippy rejects a for-loop over a single element,

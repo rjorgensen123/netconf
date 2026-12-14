@@ -30,6 +30,10 @@ Every notable change to this crate is recorded here. The format follows
   unlock; what the safety net for lines marked as secret takes), and so is a comment on `/*` in a
   set payload. The README says in one place that binding another policy and the raw `rpc` are the
   consumer's own choices.
+- 2026-12-14 — Tests. `observe_host_key` has a test of its success path: the fingerprint it returns
+  is the pin a `connect` is let in with. The guard on the documented names reads a re-export written
+  without braces, the krypto version in `docs/API.md` is held to the manifest, and the texts of
+  `WithReplies` and `CloseFailed` are tested.
 
 ## [0.8.0-rc5] — 2026-12-10
 

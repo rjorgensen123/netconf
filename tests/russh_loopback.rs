@@ -547,6 +547,12 @@ const WIDE_WINDOW: u32 = 64 * 1024 * 1024;
 /// Start a device on a free loopback port, and return what connects to it: its
 /// host key pinned, and `timeouts` as given.
 async fn start(device: Device, timeouts: Timeouts) -> ConnectOptions {
+    start_taking(device, timeouts, 1).await
+}
+
+/// `start`, with a device that takes `connections` connections, one after the
+/// other, each with a handler of its own.
+async fn start_taking(device: Device, timeouts: Timeouts, connections: usize) -> ConnectOptions {
     capture_events();
     let (key, mut preferred) = match device {
         // russh's server offers only the host key algorithms in its own list, and its
@@ -586,16 +592,18 @@ async fn start(device: Device, timeouts: Timeouts) -> ConnectOptions {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
-        let (socket, _) = listener.accept().await.unwrap();
-        let handler = Handler {
-            device,
-            channels: Vec::new(),
-            dripping: false,
-            port,
-            answered: 0,
-        };
-        if let Ok(session) = russh::server::run_stream(config, socket, handler).await {
-            let _ = session.await;
+        for _ in 0..connections {
+            let (socket, _) = listener.accept().await.unwrap();
+            let handler = Handler {
+                device,
+                channels: Vec::new(),
+                dripping: false,
+                port,
+                answered: 0,
+            };
+            if let Ok(session) = russh::server::run_stream(config.clone(), socket, handler).await {
+                let _ = session.await;
+            }
         }
     });
     ConnectOptions {
@@ -1096,6 +1104,40 @@ async fn a_host_key_that_is_not_the_pinned_one_is_refused_before_the_login() {
         .map_err(|e| e.to_string())
         .expect("the device's own key is pinned");
     assert_eq!(logins_for(user), 1);
+}
+
+/// **The host-key probe returns the device's fingerprint, and a `connect` given what
+/// it returned as its pin is let in**: the probe and the connection reach the same
+/// device, one after the other, and the session is established.
+#[tokio::test]
+async fn the_host_key_probe_returns_the_pin_a_connect_is_let_in_with() {
+    use netconf::russh_transport::observe_host_key;
+
+    let mut opts = start_taking(Device::ClosesCleanly, Timeouts::default(), 2).await;
+    opts.username = "probed-then-pinned".into();
+    let pin = opts.host_key.take().expect("start pins the device's key");
+
+    let observed = tokio::time::timeout(
+        Duration::from_secs(20),
+        observe_host_key(&opts.host, opts.port, &opts.ssh_policy, &opts.timeouts),
+    )
+    .await
+    .expect("the probe outlived its budget")
+    .map_err(|e| e.to_string())
+    .expect("the probe observes the device's key");
+    assert_eq!(observed, pin);
+
+    opts.host_key = Some(observed);
+    tokio::time::timeout(Duration::from_secs(20), RusshTransport::connect(&opts))
+        .await
+        .expect("connect outlived its budget")
+        .map_err(|e| e.to_string())
+        .expect("the observed key is the pinned one");
+    let events = events_for(&opts.username);
+    assert!(
+        events.iter().any(|e| e == "ssh_session_established"),
+        "{events:?}"
+    );
 }
 
 /// **A device whose only host key is DSA is reached under `LegacyJunos`** (0.7.0):
