@@ -7,6 +7,16 @@ Every notable change to this crate is recorded here. The format follows
 > **Note:** before 1.0 the API can change between minor versions. `docs/API.md` names the
 > version its contract applies from, and that number moves only when the public surface does.
 
+## [0.8.0]
+
+### Changed
+
+- 2026-12-14 — The version is 0.8.0. The crate requires krypto 0.10.0 exactly, so a caller asks for
+  `netconf = "0.8"` and `krypto = "=0.10.0"`, and a later krypto comes in with a later netconf;
+  0.8.0-rc5 named krypto 0.10.0-rc4. What netconf uses from krypto is unchanged in it. The contract
+  in `docs/API.md` still applies from 0.8.0-rc3.
+- 2026-12-14 — The lockfile is at the newest versions, tokio 1.54.2 among them.
+
 ## [0.8.0-rc5] — 2026-12-10
 
 ### Security
