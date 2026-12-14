@@ -1904,6 +1904,36 @@ async fn a_left_angle_in_an_attribute_value_is_not_one_request() {
     assert_eq!(log.lock().unwrap().len(), hello_only, "it was sent");
 }
 
+/// **A request that begins with a byte order mark is not one request** (0.8.0). The
+/// XML reader skips the mark, so the check would pass text that is not what goes to the
+/// device. It is refused, with nothing sent.
+#[tokio::test]
+async fn a_request_that_begins_with_a_byte_order_mark_is_not_one_request() {
+    use netconf::NetconfError;
+    let answer = format!("<rpc-reply xmlns=\"{}\"><ok/></rpc-reply>", rpc::BASE_1_0);
+    let (t, log) =
+        MockTransport::recording(vec![hello(false), encode(Framing::Eom, answer.as_bytes())]);
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    let hello_only = log.lock().unwrap().len();
+    match s.rpc("\u{feff}<get/>").await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "the request is not one request, and was not sent: it begins with a byte \
+                 order mark, which a NETCONF message does not have"
+            );
+            assert_eq!(received, None);
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    assert_eq!(log.lock().unwrap().len(), hello_only, "it was sent");
+
+    // Without the mark, the same request is one request.
+    s.rpc("<get/>").await.expect("one request");
+    let sent = String::from_utf8_lossy(&log.lock().unwrap()[hello_only..]).into_owned();
+    assert!(sent.contains("\"><get/></rpc>"), "{sent}");
+}
+
 /// `]]>]]>` ends a message only in end-of-message framing. In chunked framing it
 /// is text like any other, and the request is one request.
 #[tokio::test]

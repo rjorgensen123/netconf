@@ -118,6 +118,13 @@ pub(crate) fn one_request(inner: &str, eom: bool) -> Result<(), String> {
                 .into(),
         );
     }
+    // The XML reader skips a byte order mark at the start, so the check below would
+    // pass text that is not what is sent: the mark goes inside the `<rpc>` (0.8.0).
+    if inner.starts_with('\u{feff}') {
+        return Err(
+            "it begins with a byte order mark, which a NETCONF message does not have".into(),
+        );
+    }
     let outside = "there is something other than one element in it: text, a comment, a \
                    declaration or the like, outside the request's element";
     let mut reader = Reader::from_str(inner);

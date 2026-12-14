@@ -369,9 +369,11 @@ end-of-message framing it must not hold `]]>]]>`. Text that would be two request
 two elements side by side, or an end tag that closes the `<rpc>` it is sent in — or none, or that
 leaves an element open, closes one with another's end tag, or holds markup the XML reader cannot
 read, is refused as `Protocol` with nothing sent: `the request is not one request, and was not
-sent: <what it is instead>`. So is an attribute value that holds `<`, which XML does not allow
-there: `it is not well-formed XML: an attribute in it holds `<`` (0.8.0). That is the whole
-check: of the attributes it reads nothing else, and it passes entities as they stand.
+sent: <what it is instead>`. So is text that begins with a byte order mark: `it begins with a byte
+order mark, which a NETCONF message does not have` (0.8.0). So is an attribute value that holds
+`<`, which XML does not allow there: `it is not well-formed XML: an attribute in it holds `<``
+(0.8.0). That is the whole check: of the attributes it reads nothing else, and it passes entities
+as they stand.
 The session is as it was after the refusal. The requests of the typed helpers pass the same check.
 
 **`set_synchronize_commits`** is for devices with two Routing Engines. When it is on,

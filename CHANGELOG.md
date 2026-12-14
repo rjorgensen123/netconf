@@ -9,6 +9,13 @@ Every notable change to this crate is recorded here. The format follows
 
 ## [0.8.0]
 
+### Security
+
+- 2026-12-14 — A raw `rpc` whose text began with a byte order mark passed the check for one request,
+  because the XML reader skips the mark, and went out with the mark inside `<rpc>`. It is refused
+  now, with nothing sent: `the request is not one request, and was not sent: it begins with a byte
+  order mark, which a NETCONF message does not have`.
+
 ### Changed
 
 - 2026-12-14 — The version is 0.8.0. The crate requires krypto 0.10.0 exactly, so a caller asks for
