@@ -24,6 +24,9 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-14 — A field of an `<rpc-error>` was closed by the first end tag of its own name, so an
   element of that name nested in it ended the field early, and a fatal error could be read as a
   warning. A field is closed by its own end tag only.
+- 2026-12-14 — The secret filter took time that grew with the square of the line on three more
+  shapes: many secret elements left open on one line, many statements before many tags, and end
+  tags that close nothing. Its time grows with the line on them now. Its output is unchanged.
 
 ### Changed
 

@@ -2003,3 +2003,45 @@ fn deep_text_blocks_over_many_lines_are_read_in_linear_time() {
     let input = format!("{}{}", "a { ".repeat(36_000), "\n".repeat(36_000));
     assert_eq!(redacted_in_linear_time(&input), input);
 }
+
+/// Guards that the secret elements a line leaves open are not looked up one by one among those
+/// it shows (0.8.0).
+#[test]
+fn many_secret_elements_left_open_on_one_line_are_read_in_linear_time() {
+    let input = format!(
+        "{}{}",
+        "<secret></!>".repeat(40_000),
+        "<cak></!>".repeat(40_000)
+    );
+    assert_eq!(redacted_in_linear_time(&input), input);
+}
+
+/// Guards that each secret statement does not walk past every tag after its value (0.8.0).
+#[test]
+fn many_statements_before_many_tags_are_read_in_linear_time() {
+    let input = format!("{}{}", "secret a ## ".repeat(15_000), "<x>".repeat(15_000));
+    assert_eq!(
+        redacted_in_linear_time(&input),
+        format!(
+            "{}{}",
+            format!("secret {REDACTED} ## ").repeat(15_000),
+            "<x>".repeat(15_000)
+        )
+    );
+}
+
+/// Guards that an end tag that names no open element does not search every open element on its
+/// line (0.8.0).
+#[test]
+fn end_tags_that_close_nothing_are_read_in_linear_time() {
+    let input = format!("{}{}", "<a>".repeat(20_000), "</b>".repeat(20_000));
+    assert_eq!(redacted_in_linear_time(&input), input);
+}
+
+/// Guards that an end tag that names no open element does not search every element open around
+/// its line (0.8.0).
+#[test]
+fn end_tags_that_close_nothing_over_many_lines_are_read_in_linear_time() {
+    let input = format!("{}{}", "<a>".repeat(20_000), "\n</b>".repeat(20_000));
+    assert_eq!(redacted_in_linear_time(&input), input);
+}

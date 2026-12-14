@@ -316,10 +316,14 @@ impl Redactor {
                 // with the value, as text the output does not mark.
                 let el = Elements::new(self, path, &doc.text, &doc.literal);
                 let shown = unclosed_secret_openers(&doc.text, &doc.literal, 0, &el);
+                // The names shown, looked up in a set: looked up one by one in the list,
+                // the time would grow with the square of the line (0.8.0).
+                let shown_names: std::collections::HashSet<&str> =
+                    shown.iter().map(String::as_str).collect();
                 xml.extend(
                     opened
                         .into_iter()
-                        .filter(|n| !shown.contains(n))
+                        .filter(|n| !shown_names.contains(n.as_str()))
                         .map(|n| open(n, false)),
                 );
                 xml.extend(shown.into_iter().map(|n| open(n, true)));
@@ -1485,7 +1489,11 @@ fn before_closing_tags(
     };
     let mut first = None;
     let mut end = without_space(cut);
-    for g in tags.iter().rev().skip_while(|g| g.end > cut) {
+    // The tags are in order, so those that end by `cut` are found by a search: a walk
+    // past every tag after the cut, for each statement, would take time that grows with
+    // the square of the line (0.8.0).
+    let by_cut = tags.partition_point(|g| g.end <= cut);
+    for g in tags[..by_cut].iter().rev() {
         if g.kind != TagKind::End || g.end != end || g.start <= start {
             break;
         }
@@ -2024,6 +2032,9 @@ fn last_tag_opener(
 #[derive(Clone, Default)]
 struct Path {
     xml: Vec<String>,
+    /// How many times each name stands in `xml`, so that an end tag that names no open
+    /// element is known as one without a search through them all (0.8.0).
+    xml_names: std::collections::HashMap<String, usize>,
     /// The words of the text-format blocks the line is inside, outermost first, in
     /// one list, so the last of them are read without collecting every block for
     /// every line (0.8.0).
@@ -2075,7 +2086,7 @@ impl Path {
     /// Step past `doc`, a line as it goes out.
     fn advance(&mut self, doc: &Doc) {
         for g in tags(&doc.text, &doc.literal) {
-            step(&mut self.xml, &doc.text, &g);
+            step(&mut self.xml, &mut self.xml_names, &doc.text, &g);
         }
         let trimmed = doc.text.trim();
         if let Some(banner) = trimmed
@@ -2113,18 +2124,60 @@ fn tag_name(line: &str, g: &Tag) -> String {
     name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase()
 }
 
-/// `stack`, the elements open, past the tag `g` of `line`.
-fn step(stack: &mut Vec<String>, line: &str, g: &Tag) {
+/// `stack`, the elements open, past the tag `g` of `line`. `names` counts the names in
+/// `stack`: an end tag that names none of them changes nothing, and is passed without a
+/// search through the whole stack (0.8.0).
+fn step(
+    stack: &mut Vec<String>,
+    names: &mut std::collections::HashMap<String, usize>,
+    line: &str,
+    g: &Tag,
+) {
     let local = tag_name(line, g);
     match g.kind {
-        TagKind::Start => stack.push(local),
+        TagKind::Start => {
+            count(names, &local);
+            stack.push(local);
+        }
         TagKind::End => {
-            if let Some(i) = stack.iter().rposition(|n| *n == local) {
-                stack.truncate(i);
+            // The innermost element is what a search would find first.
+            if stack.last() == Some(&local) {
+                stack.pop();
+                uncount(names, &local);
+            } else if counted(names, &local)
+                && let Some(i) = stack.iter().rposition(|n| *n == local)
+            {
+                for n in stack.drain(i..) {
+                    uncount(names, &n);
+                }
             }
         }
         TagKind::Empty => {}
     }
+}
+
+/// One more of `name` in `names`, which counts the names in a list. The name is copied
+/// only the first time it is counted.
+fn count(names: &mut std::collections::HashMap<String, usize>, name: &str) {
+    match names.get_mut(name) {
+        Some(n) => *n += 1,
+        None => {
+            names.insert(name.to_string(), 1);
+        }
+    }
+}
+
+/// One less of `name` in `names`, which counts the names in a list. A name counted no
+/// more stays, at zero, so that it is not copied again when it comes back.
+fn uncount(names: &mut std::collections::HashMap<String, usize>, name: &str) {
+    if let Some(n) = names.get_mut(name) {
+        *n = n.saturating_sub(1);
+    }
+}
+
+/// Whether `names`, which counts the names in a list, counts `name` at least once.
+fn counted(names: &std::collections::HashMap<String, usize>, name: &str) -> bool {
+    names.get(name).is_some_and(|&n| n > 0)
 }
 
 /// What the element rules know of a line: the element each position of it is in,
@@ -2157,6 +2210,13 @@ impl<'a> Elements<'a> {
         // The stack of open elements is the first `kept` of `open`, and above them
         // the start tags of the line in `above`, as indices into `names`.
         let (mut kept, mut above, mut names) = (open.len(), Vec::<usize>::new(), Vec::new());
+        // How many times each name stands in `above`, and in `open` past `kept`. With the
+        // path's count of `open`, an end tag that names no element open is passed without
+        // a search through them all (0.8.0). They are counted from the first end tag that
+        // closes neither the innermost element on the line nor, with none open on it, the
+        // innermost open where it begins, and kept up to date after it.
+        let mut above_names: Option<std::collections::HashMap<String, usize>> = None;
+        let mut dropped_names: Option<std::collections::HashMap<&str, usize>> = None;
         let top = |kept: usize, above: &[usize]| match above.last() {
             Some(&k) => Some(Parent::Line(k)),
             None => kept.checked_sub(1).map(Parent::Open),
@@ -2168,14 +2228,61 @@ impl<'a> Elements<'a> {
             let local = tag_name(line, &g);
             match g.kind {
                 TagKind::Start => {
+                    if let Some(above_names) = &mut above_names {
+                        count(above_names, &local);
+                    }
                     above.push(names.len());
                     names.push(local);
                 }
+                // The innermost element is what a search would find first.
+                TagKind::End if above.last().is_some_and(|&k| names[k] == local) => {
+                    above.pop();
+                    if let Some(above_names) = &mut above_names {
+                        uncount(above_names, &local);
+                    }
+                }
+                TagKind::End
+                    if above.is_empty()
+                        && kept.checked_sub(1).is_some_and(|i| open[i] == local) =>
+                {
+                    kept -= 1;
+                    if let Some(dropped_names) = &mut dropped_names {
+                        *dropped_names.entry(open[kept].as_str()).or_default() += 1;
+                    }
+                }
                 TagKind::End => {
-                    if let Some(i) = above.iter().rposition(|&k| names[k] == local) {
+                    let above_names = above_names.get_or_insert_with(|| {
+                        let mut counts = std::collections::HashMap::new();
+                        for &k in &above {
+                            count(&mut counts, &names[k]);
+                        }
+                        counts
+                    });
+                    let dropped_names = dropped_names.get_or_insert_with(|| {
+                        let mut counts = std::collections::HashMap::new();
+                        for n in &open[kept..] {
+                            *counts.entry(n.as_str()).or_default() += 1;
+                        }
+                        counts
+                    });
+                    if counted(above_names, &local)
+                        && let Some(i) = above.iter().rposition(|&k| names[k] == local)
+                    {
+                        for &k in &above[i..] {
+                            uncount(above_names, &names[k]);
+                        }
                         above.truncate(i);
-                    } else if let Some(i) = open[..kept].iter().rposition(|n| *n == local) {
+                    } else if path.xml_names.get(&local).copied().unwrap_or(0)
+                        > dropped_names.get(local.as_str()).copied().unwrap_or(0)
+                        && let Some(i) = open[..kept].iter().rposition(|n| *n == local)
+                    {
+                        for n in &open[i..kept] {
+                            *dropped_names.entry(n.as_str()).or_default() += 1;
+                        }
                         kept = i;
+                        for &k in &above {
+                            uncount(above_names, &names[k]);
+                        }
                         above.clear();
                     }
                 }

@@ -53,12 +53,17 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   unless the policy has `allow_secrets` or is `all_free`. Guard, for `command`, `get_configuration`
   and the raw `rpc`:
   `what_the_device_returns_is_redacted_unless_the_policy_allows_secrets` in `tests/junos.rs`, which
-  fails when a `$9$` password comes back as it was. Its time grows with its input. Guards, for four
-  inputs that took minutes: `a_run_of_open_angle_brackets_is_read_in_linear_time`,
+  fails when a `$9$` password comes back as it was. Its time grows with its input. Guards, for
+  eight inputs whose time grew with their square:
+  `a_run_of_open_angle_brackets_is_read_in_linear_time`,
   `a_run_of_closing_tag_starts_is_read_in_linear_time`,
-  `deep_xml_over_many_lines_is_read_in_linear_time` and
-  `deep_text_blocks_over_many_lines_are_read_in_linear_time` in `tests/redact.rs`, which fail when
-  one of them takes five seconds or more.
+  `deep_xml_over_many_lines_is_read_in_linear_time`,
+  `deep_text_blocks_over_many_lines_are_read_in_linear_time`,
+  `many_secret_elements_left_open_on_one_line_are_read_in_linear_time`,
+  `many_statements_before_many_tags_are_read_in_linear_time`,
+  `end_tags_that_close_nothing_are_read_in_linear_time` and
+  `end_tags_that_close_nothing_over_many_lines_are_read_in_linear_time` in `tests/redact.rs`, which
+  fail when one of them takes five seconds or more.
 - **The NETCONF layer is written against the `NetconfTransport` trait, and the transport owns
   time.** Only `src/russh_transport.rs` uses russh. `NetconfSession` keeps no clock:
   `RusshTransport` enforces the time limits, `MockTransport` does not. The session sends one
