@@ -25,6 +25,11 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-14 — The lockfile is at the newest versions, tokio 1.54.2 among them.
 - 2026-12-14 — `docs/Reviews.md` lists the three reviews of 0.8.0-rc4 and 0.8.0-rc5, and no longer
   says which reviews were read only.
+- 2026-12-14 — The specification is corrected in three places where it said something the code does
+  not do (what the events name of a connection; which failures of the change flow discard and
+  unlock; what the safety net for lines marked as secret takes), and so is a comment on `/*` in a
+  set payload. The README says in one place that binding another policy and the raw `rpc` are the
+  consumer's own choices.
 
 ## [0.8.0-rc5] — 2026-12-10
 

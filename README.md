@@ -39,17 +39,19 @@ speak the protocol — and that carries a set of filters for what is allowed to 
 
 **The filter is not configuration. It is the product.** A consumer of this crate is
 expected to hardcode the policy it wants, in its own source, and hand it to the session.
-From then on the session enforces it, and binding another replaces it: no read, command
-or change made through the crate's functions — not through a bug, not through a caller it
-did not anticipate, not through input that got further than it should have — reaches the
-equipment unless the policy bound to the session allows it. The protection sits *below*
-the thing that might be wrong.
+From then on the session enforces the policy it holds: no read, command or change made
+through the crate's functions — not through a bug, not through a caller it did not
+anticipate, not through input that got further than it should have — reaches the
+equipment unless that policy allows it. The protection sits *below* the thing that might
+be wrong.
 
-One call stands outside this, by name: `session.rpc(xml)` sends a request the caller
-wrote itself. netconf cannot read what such a request does, so no policy is asked. It
-checks that the text is one request, and it redacts the reply as it does any other. Use
-it for what the crate has no function for, and keep input you do not control away from
-it.
+Two things stand outside this, and both are choices the consumer makes on purpose, in its
+own source. Binding another policy replaces the one the session holds, at any time: the
+session enforces the policy it was last given, whatever that is. And one call goes
+without a policy, by name: `session.rpc(xml)` sends a request the caller wrote itself.
+netconf cannot read what such a request does, so no policy is asked. It checks that the
+text is one request, and it redacts the reply as it does any other. Use it for what the
+crate has no function for, and keep input you do not control away from it.
 
 That is the whole idea. Everything else here exists to make it hold.
 

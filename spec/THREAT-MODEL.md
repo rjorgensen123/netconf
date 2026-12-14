@@ -178,8 +178,8 @@ Each promise is given with the condition it holds under, and the document that e
 
 - **No log event carries a secret netconf can recognise, configuration or diff content, or the
   device's error-stream text.** Events go through a facade to wherever the caller sends them, and
-  netconf writes nothing itself; an event names the host, the port and the user of a connection
-  (SPEC-answers).
+  netconf writes nothing itself (SPEC-answers). Between them, the events of a connection name its
+  host, its port and its user.
 - **The login password is taken only as a dedicated secret type:** that it enters only in that
   form is held by the types, and the options that carry it can be neither printed nor copied. The
   one copy made for the login is wiped afterwards (SPEC-transport).
@@ -279,3 +279,4 @@ Outside netconf:
 | Spec version | Date | What changed |
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
+| 0.1 | 2026-12-14 | Corrected: what the events name of a connection |

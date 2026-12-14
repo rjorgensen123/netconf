@@ -169,11 +169,13 @@ someone else's.
 
 **On drift nothing is committed**: the candidate is discarded and unlocked, and the failure carries
 the fresh diff, filtered as the approved one was, so a person can see what changed. **Once the
-flow has sent a request, every failure before the commit goes in discards and unlocks before it is
+flow holds the lock, every failure before the commit goes in discards and unlocks before it is
 returned**, under the session's own lock only, so the device is not left locked with a change
-nobody approved; when that cleanup fails too, both are reported. After an unanswered request no
-cleanup is sent, since the session sends nothing more: closing the session then ends the lock, and
-the device lets go of what it held.
+nobody approved; when that cleanup fails too, both are reported. What the second phase refuses
+before it sends anything, such as a commit comment it cannot take, cleans nothing: the lock and the
+loaded change are kept, and the call can be made again. After an unanswered request, or data no
+request asked for, no cleanup is sent, since the session sends nothing more: closing the session
+then ends the lock, and the device lets go of what it held.
 
 **The bare commit stays available, and what it gives up is stated plainly**: when a tool for doing
 something safely exists, the bare operation is not refused, with the one exception of the commit
@@ -256,3 +258,4 @@ Outside netconf:
 | Spec version | Date | What changed |
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
+| 0.1 | 2026-12-14 | Corrected: which failures of the change flow discard and unlock |

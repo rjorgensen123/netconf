@@ -984,6 +984,17 @@ fn a_hash_line_is_skipped_and_a_slash_star_comment_is_refused() {
     }
 }
 
+/// A `/*` inside a token outside quotes is ordinary text, and stays in the value as
+/// written.
+#[test]
+fn a_slash_star_inside_a_token_is_ordinary_text() {
+    use netconf::policy::parse_set_payload;
+    let c = parse_set_payload("set interfaces ge-0/0/1 unit 1 description a/*b")
+        .expect("a /* inside a token is text");
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].path.last().unwrap(), "a/*b");
+}
+
 /// **`edit` is refused.** It makes the following lines relative to a new context,
 /// while the filter reads every line as a full path — so it would judge a path the
 /// device never touches. Every line has to carry its full path.

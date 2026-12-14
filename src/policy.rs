@@ -1849,9 +1849,9 @@ pub(crate) fn parse_set_lines(payload: &str) -> Result<Vec<SetLine>, ParseError>
     let mut out = Vec::new();
     for line in payload.lines() {
         // A `#` comment is dropped, and a line that holds nothing else is skipped. A
-        // `/*` comment is refused, in `tokenize`, wherever it stands outside a quoted
-        // string: skipping a line that opened one used to mean it went to the device
-        // unchecked.
+        // `/*` that begins a token outside a quoted string is refused as a comment, in
+        // `tokenize_marked`: skipping a line that opened one used to mean it went to
+        // the device unchecked. Inside a token it is ordinary text.
         //
         // A `#` begins a comment at the start of a line or after whitespace. One
         // inside a word is refused (0.7.0): it used to cut the word there, and

@@ -258,13 +258,13 @@ know, or cannot read, is hidden. **The value is replaced and the structure kept 
 can tell the two apart**: the lines, the indentation, the statement name, the punctuation, the
 banners and markers of a diff all stay, so the caller can still see that something is there and
 which field changed, and a filtered diff still reads as a diff. Where it cannot, it takes more: the
-safety net for lines the equipment marks as secret takes everything after the first word, and a
-value that runs into a closing tag takes the tag. **A second pass changes nothing**, and text the
-filter does not touch goes out as it came in: the caller may filter again what the session already
-filtered, a diff it stores for instance, and must get the same text back, or the stored diff would
-no longer match a fresh one. **Device text is filtered before it is made printable**: once its
-control characters and line breaks are written out as escapes, they are no longer the separators the
-filter reads by, and that order lets secrets through.
+safety net for lines the equipment marks as secret takes the whole value between the statement's
+name and the mark, and a value that runs into a closing tag takes the tag. **A second pass changes
+nothing**, and text the filter does not touch goes out as it came in: the caller may filter again
+what the session already filtered, a diff it stores for instance, and must get the same text back,
+or the stored diff would no longer match a fresh one. **Device text is filtered before it is made
+printable**: once its control characters and line breaks are written out as escapes, they are no
+longer the separators the filter reads by, and that order lets secrets through.
 
 **Only a deliberate choice lets secrets through**: the secrets grant on the ordinary or the
 read-only policy, or the open policy; an error then carries the secrets its answer would. The policy
@@ -309,3 +309,4 @@ Outside netconf:
 | Spec version | Date | What changed |
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
+| 0.1 | 2026-12-14 | Corrected: what the safety net for marked lines takes |
