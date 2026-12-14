@@ -39,6 +39,10 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-15 — A secret XML element whose start tag held `/>` inside a quoted attribute value was
   taken for self-closing, and its value was shown. Its value is hidden now, on one line and over
   several.
+- 2026-12-15 — **Breaking for some callers.** The secret filter does not read `\"` as a character
+  of a string, so after one it could show the tail of a secret, or a secret later on the line. A
+  line that holds a `\"` is hidden from the `\` to its end now, the closing tags the line ends in
+  excepted, whether or not it holds a secret.
 
 ### Changed
 

@@ -360,7 +360,7 @@ stderr, which is redacted whatever the policy. A session with no policy bound re
 **The structure stays.** The redaction replaces the value, never the structure: the line count,
 the indentation and the line endings, the statement name, `;`, the braces, the `[edit …]` banners,
 the diff markers and the `## SECRET-DATA` annotation are all kept, as long as no line is longer
-than the filter reads (below). A redacted diff is still readable
+than the filter reads and none holds a `\"` (both below). A redacted diff is still readable
 as a diff — you can see *which* field changed, not what it changed to. In doubt it redacts too much
 rather than too little.
 
@@ -410,6 +410,9 @@ name alone does not say it, its context does — the words before it on the line
 blocks it is inside in text format (or the `[edit …]` banner of a compare diff), and its parent
 element in XML. From the statement on, the rest of the line goes, up to a Junos annotation — or up
 to the closing tags the line ends in, where the statement has ended before them with a `;` or a `}`.
+On a line that holds a `\` directly followed by a `"`, read with its entities as the characters they
+stand for, the line also goes from the first such `\` to its end, whatever another rule keeps
+there (`;`, an annotation, a tag, a name); only the closing tags written at the end of the line stay.
 A word in a community's name place is a name, never a statement: see the note on communities below
 the list.
 

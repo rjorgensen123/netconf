@@ -13,7 +13,8 @@
 //! ## The design choice: conservative, but structure-preserving
 //!
 //! Redaction replaces the **value**, never the structure, as long as no line is longer
-//! than the filter reads (see [`Redactor::redact`]). The path, the statement
+//! than the filter reads (see [`Redactor::redact`]) and none holds a `\"`: from one
+//! on, the line is hidden up to the closing tags that end it. The path, the statement
 //! name, the `;`, `{`, `}` and `]`, the `[edit ...]` banners and the Junos annotation
 //! `## SECRET-DATA` all remain, so an operator can still read WHAT is changing —
 //! just not the secret itself. In doubt we redact **too much** rather than too
@@ -263,6 +264,9 @@ impl Redactor {
         // The secret elements open whose start tag the element rules take for
         // self-closing (0.8.0).
         let mut overlay = Overlay::default();
+        // Whether a line can hold a `\`, written or from a character reference: a text
+        // with neither has no line to search for a `\"` (0.8.0).
+        let backslash = text.contains('\\') || text.contains("&#");
         let mut first = true;
         for raw in text.split('\n') {
             if !first {
@@ -294,6 +298,11 @@ impl Redactor {
             // What the overlay hides is hidden after the rules and the state have read
             // the line, so they read it as they would without it (0.8.0).
             overlay.hide(&mut doc, &misread);
+            // What follows a `\"` is hidden after the overlay, so the rules, the state and
+            // the overlay read the line as they would without it (0.8.0).
+            if backslash {
+                hide_from_escaped_quote(&mut doc, &view);
+            }
             doc.render(&view, &mut out);
             if cr {
                 out.push('\r');
@@ -1173,6 +1182,50 @@ impl Overlay {
         }
         ranges
     }
+}
+
+/// Hide in `doc`, a line as the rules and the overlay let it out, the line from the first
+/// `\` directly followed by a `"` to its end, or to the closing tags written at its end,
+/// both characters read as the entities decode the line, a marker that holds that `\` or
+/// ends where it stands included (0.8.0). The rules do not read `\"` as a character of a
+/// string, so after one they can be out of step with it.
+fn hide_from_escaped_quote(doc: &mut Doc, view: &View<'_>) {
+    let Some(at) = view.text.find("\\\"") else {
+        return;
+    };
+    // The first byte of `doc` past what it shows of the line before `at`.
+    let start = doc
+        .from
+        .iter()
+        .rposition(|from| from.is_some_and(|v| v < at))
+        .map_or(0, |i| i + 1);
+    let end = closing_tags_at_end(doc).max(start);
+    doc.replace(std::slice::from_ref(&(start..end)));
+}
+
+/// Where the closing tags that end `doc`'s text begin, its trailing spaces and tabs set
+/// aside: end tags as the line has them written ([`tag_at`]), with spaces and tabs written
+/// between them. The end of the text when it ends in none (0.8.0).
+fn closing_tags_at_end(doc: &Doc) -> usize {
+    let (text, b) = (doc.text.as_str(), doc.text.as_bytes());
+    let without_space = |mut end: usize| {
+        while end > 0 && doc.literal[end - 1] && matches!(b[end - 1], b' ' | b'\t') {
+            end -= 1;
+        }
+        end
+    };
+    let mut run = text.len();
+    let mut end = without_space(text.len());
+    while let Some(lt) = text[..end].rfind('<') {
+        match tag_at(text, &doc.literal, lt) {
+            Some(tag) if tag.kind == TagKind::End && tag.end == end => {
+                run = lt;
+                end = without_space(lt);
+            }
+            _ => break,
+        }
+    }
+    run
 }
 
 /// A secret statement the statement rule found: where it stands, and where its

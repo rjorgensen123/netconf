@@ -1494,7 +1494,8 @@ What is redacted:
   parent element. A word that merely holds one of these is none of them, and a word in a
   community's name place is a name, not a statement (see the communities bullet below).
   The **first** such statement on a line wins, and everything after it becomes `REDACTED` — the
-  trailing `;` `{` `}` `]` `)` and a `## …` or `/* … */` annotation are kept, and a list value
+  trailing `;` `{` `}` `]` `)` and a `## …` or `/* … */` annotation are kept, unless a `\"`
+  stands before them on the line (the `\"` bullet below), and a list value
   keeps its own closing bracket: `secret [ "$9$a" "$9$b" ];` → `secret [SENSITIVE: …];`;
   the punctuation, the annotation and the whitespace between them are kept as they stood.
   Closing tags at the end of the value are kept too, where the statement has ended before them
@@ -1557,8 +1558,14 @@ What is redacted:
 - **The `SECRET-DATA` net.** Unless a secret statement on it is written as a word of its own with
   a value after it, a line Junos itself marks `SECRET-DATA` is redacted anyway from its second
   word on — the third on a diff line whose `+`/`-`/`!` marker is a word of its own — whatever
-  that word is, up to an annotation, which stays: in set format, the path goes with the value. It
+  that word is, up to an annotation, which stays unless a `\"` stands before it (the next
+  bullet): in set format, the path goes with the value. It
   fires on what the line holds, not on whether another rule changed it.
+- **The rest of a line after a `\"`** (0.8.0): on a line that holds a `\` directly followed by a
+  `"`, read with its entities as the characters they stand for (`\&#34;` too), everything from the
+  first such `\` to the end of the line becomes `REDACTED`, whatever another rule keeps there
+  (`;`, an annotation, a tag, a name); only the closing tags written at the end of the line stay.
+  The lines after it are read as they would be without this.
 
 
 **The SNMP v2c community stays readable.**

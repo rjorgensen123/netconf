@@ -2025,6 +2025,93 @@ fn a_name_outside_its_context_stays_shown_with_any_separator() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// A `\` directly followed by a `"` (0.8.0): the line is hidden from that `\` to its
+// end, on top of what the rules hide.
+// ---------------------------------------------------------------------------
+
+/// The value after a `\"` goes to the end of the line, the annotation, the `;` and
+/// what a secret statement after it holds included.
+#[test]
+fn the_rest_of_a_line_after_a_backslash_quote_is_hidden() {
+    for (line, expected) in [
+        (
+            r#"set system root-authentication plain-text-password-value "foo\" ## bar""#,
+            format!("set system root-authentication plain-text-password-value {REDACTED}"),
+        ),
+        (
+            r#"    plain-text-password-value "foo\" /* part2";"#,
+            format!("    plain-text-password-value {REDACTED}"),
+        ),
+        (
+            r#"set access profile "p\"q" radius-server 1.2.3.4 secret hunter2"#,
+            format!("set access profile \"p{REDACTED}"),
+        ),
+    ] {
+        assert_eq!(r(line), expected, "{line:?}");
+    }
+}
+
+/// A line that holds no secret is hidden from its `\"` on too.
+#[test]
+fn a_line_with_no_secret_is_hidden_after_a_backslash_quote() {
+    let line = r#"    description "say \"hi\" to them";"#;
+    assert_eq!(r(line), format!("    description \"say {REDACTED}"));
+}
+
+/// A `\` or a `"` written as a character reference counts as one written as it is.
+#[test]
+fn a_backslash_before_a_quote_written_as_a_character_reference_counts() {
+    let line = r#"    description "say \&#34;hi\&#34; to them";"#;
+    assert_eq!(r(line), format!("    description \"say {REDACTED}"));
+    let line = r#"    description "say &#92;"hi&#92;" to them";"#;
+    assert_eq!(r(line), format!("    description \"say {REDACTED}"));
+}
+
+/// The closing tags that end the line stay: the line is hidden from its `\"` up to them.
+#[test]
+fn the_closing_tags_that_end_a_line_stay_after_a_backslash_quote() {
+    let line = r#"    <description>say \"hi\" to them</description>"#;
+    assert_eq!(
+        r(line),
+        format!("    <description>say {REDACTED}</description>")
+    );
+}
+
+/// A secret element holding a `\"` on one line keeps its closing tag, the line after it
+/// is read as before, and a second pass over the output changes nothing.
+#[test]
+fn a_secret_element_holding_a_backslash_quote_keeps_its_closing_tag() {
+    let xml = "<secret>a\\\"b</secret>\n<name>kept</name>";
+    let out = r(xml);
+    assert_eq!(
+        out,
+        format!("<secret>{REDACTED}</secret>\n<name>kept</name>")
+    );
+    assert_eq!(r(&out), out, "a second pass changed it");
+}
+
+/// A `\` with no `"` straight after it changes nothing.
+#[test]
+fn a_backslash_not_before_a_quote_changes_nothing() {
+    let line = r#"set interfaces ge-0/0/0 description "C:\path\to\file""#;
+    assert_eq!(r(line), line);
+}
+
+/// The lines after a `\"` are read as before: a secret element opened after it on its
+/// line, hidden with the rest of the line, still carries its value on the lines after.
+#[test]
+fn the_lines_after_a_backslash_quote_are_read_as_before() {
+    let xml = "<description>say \\\"hi\\\"</description><authentication-key>\n  hunter2\n\
+               </authentication-key>\n<name>kept</name>";
+    assert_eq!(
+        r(xml),
+        format!(
+            "<description>say {REDACTED}\n  {REDACTED}\n</authentication-key>\n<name>kept</name>"
+        )
+    );
+}
+
 /// The longest line the filter reads, in bytes (0.8.0).
 const MAX_LINE: usize = 256 * 1024;
 

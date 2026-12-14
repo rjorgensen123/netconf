@@ -259,7 +259,9 @@ can tell the two apart**: the lines, the indentation, the statement name, the pu
 banners and markers of a diff all stay, so the caller can still see that something is there and
 which field changed, and a filtered diff still reads as a diff. Where it cannot, it takes more: the
 safety net for lines the equipment marks as secret takes the whole value between the statement's
-name and the mark, and a value that runs into a closing tag takes the tag. **A second pass changes
+name and the mark, and a value that runs into a closing tag takes the tag. After a `\"` on a line
+the filter does not know where a string ends, so the line is hidden from there on, whatever stands
+on it, up to the closing tags the line ends in. **A second pass changes
 nothing**, and text the filter does not touch goes out as it came in: the caller may filter again
 what the session already filtered, a diff it stores for instance, and must get the same text back,
 or the stored diff would no longer match a fresh one. **Device text is filtered before it is made
@@ -320,3 +322,4 @@ Outside netconf:
 | 0.1 | 2026-12-06 | First version |
 | 0.1 | 2026-12-14 | Corrected: what the safety net for marked lines takes |
 | 0.1 | 2026-12-14 | Added: the longest line the read filter reads |
+| 0.1 | 2026-12-15 | Added: a line is hidden from a `\"` on |

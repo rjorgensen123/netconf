@@ -491,8 +491,9 @@ encrypted-password [SENSITIVE: hidden by netconf — allow_secrets() on the poli
 ```
 
 The redaction **preserves the line structure exactly** — line count, indentation, line endings,
-statement names — as long as no line is longer than the filter reads, 256 KiB: such a line and
-what follows it are hidden behind one marker. A redacted diff is still readable as a diff.
+statement names — as long as no line is longer than the filter reads, 256 KiB (such a line and
+what follows it are hidden behind one marker), and none holds a `\"` (such a line is hidden from
+the `\` on). A redacted diff is still readable as a diff.
 
 To read the secrets themselves, say so in the policy. `all_free` redacts nothing but what the
 device wrote on stderr, which is redacted whatever the policy.
