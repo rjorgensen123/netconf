@@ -36,6 +36,9 @@ Every notable change to this crate is recorded here. The format follows
   session sends nothing more. Wherever else the filter runs (the device's text inside an error, a
   diff, `redact_secrets`), the line and what follows it are replaced by a marker. A certificate on
   one line grows with post-quantum signatures and can come near this bound.
+- 2026-12-15 — A secret XML element whose start tag held `/>` inside a quoted attribute value was
+  taken for self-closing, and its value was shown. Its value is hidden now, on one line and over
+  several.
 
 ### Changed
 

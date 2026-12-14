@@ -260,6 +260,9 @@ impl Redactor {
         // key-blob heuristics could catch it. A cleartext value went out whole.
         let mut in_secret_xml: Vec<Open> = Vec::new();
         let mut path = Path::default();
+        // The secret elements open whose start tag the element rules take for
+        // self-closing (0.8.0).
+        let mut overlay = Overlay::default();
         let mut first = true;
         for raw in text.split('\n') {
             if !first {
@@ -271,7 +274,7 @@ impl Redactor {
             // secret PEM block it is the marker a line there is replaced by, which a
             // second pass leaves as it is there too.
             if raw.len() > MAX_FILTER_LINE {
-                if in_secret_xml.is_empty() && in_pem != Pem::Secret {
+                if in_secret_xml.is_empty() && overlay.open.is_empty() && in_pem != Pem::Secret {
                     out.push_str(&past_the_bound(raw.len()));
                 } else {
                     out.push_str(REDACTED);
@@ -284,8 +287,13 @@ impl Redactor {
                 None => (raw, false),
             };
             let view = View::of(line);
-            let doc = self.redact_line(&view, &mut in_pem, &mut in_secret_xml, &path);
+            let mut misread = Vec::new();
+            let mut doc =
+                self.redact_line(&view, &mut in_pem, &mut in_secret_xml, &path, &mut misread);
             path.advance(&doc);
+            // What the overlay hides is hidden after the rules and the state have read
+            // the line, so they read it as they would without it (0.8.0).
+            overlay.hide(&mut doc, &misread);
             doc.render(&view, &mut out);
             if cr {
                 out.push('\r');
@@ -301,12 +309,16 @@ impl Redactor {
     /// until they leave the line as it is, and what goes out is a line the filter
     /// leaves alone. It ends: a pass that changes the line takes away at least one
     /// byte of the line's own text, or joins markers into one.
+    ///
+    /// `misread` gets the start tags on the line as it goes out that the element rules
+    /// take for self-closing while XML reads them as start tags ([`Misread`], 0.8.0).
     fn redact_line(
         &self,
         view: &View<'_>,
         in_pem: &mut Pem,
         in_secret_xml: &mut Vec<Open>,
         path: &Path,
+        misread: &mut Vec<Misread>,
     ) -> Doc {
         // The secret elements the line opens, as it came (0.5.13): a statement in
         // front of a tag can take it with its value, and the element's value on the
@@ -326,7 +338,7 @@ impl Redactor {
         let opened = match after_closing {
             Some(from) => {
                 let el = Elements::new(self, path, &doc.text, &doc.literal);
-                unclosed_secret_openers(&doc.text, &doc.literal, from, &el)
+                unclosed_secret_openers(&doc.text, &doc.literal, from, &el, None)
             }
             None => Vec::new(),
         };
@@ -368,7 +380,7 @@ impl Redactor {
                 // the filter's own output cannot carry it: its closing tag goes
                 // with the value, as text the output does not mark.
                 let el = Elements::new(self, path, &doc.text, &doc.literal);
-                let shown = unclosed_secret_openers(&doc.text, &doc.literal, 0, &el);
+                let shown = unclosed_secret_openers(&doc.text, &doc.literal, 0, &el, Some(misread));
                 // The names shown, looked up in a set: looked up one by one in the list,
                 // the time would grow with the square of the line (0.8.0).
                 let shown_names: std::collections::HashSet<&str> =
@@ -1065,6 +1077,102 @@ fn merged(mut ranges: Vec<std::ops::Range<usize>>) -> Vec<std::ops::Range<usize>
 struct Open {
     name: String,
     shown: bool,
+}
+
+/// A start tag of a secret element that the element rules take for self-closing,
+/// while XML reads it as a start tag (0.8.0): the first `>` after it is that of a
+/// `/>` inside a quoted attribute value. Where its `<` is, where it ends (one past
+/// its own `>`), and the element's local name.
+struct Misread {
+    at: usize,
+    end: usize,
+    name: String,
+}
+
+/// The content of the elements whose start tag is a [`Misread`] (0.8.0), hidden
+/// beside what the rules hide: after the tag on its own line, and on the lines after
+/// it as on a line inside a secret element, up to the first closing tag of its name.
+/// It is hidden after the rules and the state have read the line, so it adds to what
+/// they hide and changes nothing they read.
+#[derive(Default)]
+struct Overlay {
+    /// The local names of such elements open where the line begins.
+    open: Vec<String>,
+}
+
+impl Overlay {
+    /// Hide in `doc`, a line as the rules let it out, the content of such elements:
+    /// those open where it begins, and those whose tags `misread` gives.
+    fn hide(&mut self, doc: &mut Doc, misread: &[Misread]) {
+        if self.open.is_empty() && misread.is_empty() {
+            return;
+        }
+        let ranges = self.ranges(&doc.text, misread);
+        doc.replace(&merged(ranges));
+    }
+
+    /// What [`Overlay::hide`] hides in `text`; the elements still open go on to the
+    /// next line.
+    fn ranges(&mut self, text: &str, misread: &[Misread]) -> Vec<std::ops::Range<usize>> {
+        let closing = closing_tags(text);
+        let end_of = |at: usize| text[at..].find('>').map_or(text.len(), |gt| at + gt + 1);
+        let mut ranges = Vec::new();
+        let mut from = text.len() - text.trim_start().len();
+        // The elements open where the line begins: all but their closing tags goes, up
+        // to the last of them, or to the end of the line while one stays open.
+        if !self.open.is_empty() {
+            let mut closed = Vec::new();
+            self.open.retain(
+                |name| match closing.iter().find(|&&(_, n)| n == name.as_str()) {
+                    Some(&(at, _)) => {
+                        closed.push((at, end_of(at)));
+                        false
+                    }
+                    None => true,
+                },
+            );
+            closed.sort_unstable();
+            for (at, end) in closed {
+                if at > from && !text[from..at].trim().is_empty() {
+                    ranges.push(from..at);
+                }
+                from = from.max(end);
+            }
+            if !self.open.is_empty() {
+                if !text[from..].trim().is_empty() {
+                    ranges.push(from..text.len());
+                }
+                return ranges;
+            }
+        }
+        // The elements the line opens after that: the value after each tag goes, up to
+        // the element's own closing tag, or to the end of the line, and then the
+        // element is open on the lines that follow.
+        for m in misread {
+            if m.at < from {
+                continue;
+            }
+            match closing
+                .iter()
+                .find(|&&(at, n)| at >= m.end && n == m.name.as_str())
+            {
+                Some(&(at, _)) => {
+                    if at > m.end {
+                        ranges.push(m.end..at);
+                    }
+                    from = end_of(at);
+                }
+                None => {
+                    if !text[m.end..].trim().is_empty() {
+                        ranges.push(m.end..text.len());
+                    }
+                    self.open.push(m.name.clone());
+                    break;
+                }
+            }
+        }
+        ranges
+    }
 }
 
 /// A secret statement the statement rule found: where it stands, and where its
@@ -1952,14 +2060,17 @@ impl<'a> LooseNames<'a> {
 /// `<authentication-key>` on its own line means the value is on the next ones, with
 /// no statement name to recognise it by. The local names are returned so the
 /// closing tags can be matched, prefix or not. A tag is read as XML writes it, and
-/// the last `<` on the line also as loosely as before.
+/// the last `<` on the line also as loosely as before. With `misread`, it gets the
+/// start tags of secret elements taken for self-closing that XML reads as start tags
+/// ([`Misread`], 0.8.0).
 fn unclosed_secret_openers(
     line: &str,
     literal: &[bool],
     from: usize,
     el: &Elements<'_>,
+    misread: Option<&mut Vec<Misread>>,
 ) -> Vec<String> {
-    let mut out = secret_openers(line, el);
+    let mut out = secret_openers(line, literal, el, misread);
     for literal in [None, Some(literal)] {
         out.extend(last_tag_opener(line, literal, el));
         out.extend(first_loose_opener(line, literal, el));
@@ -2004,8 +2115,15 @@ fn first_loose_opener(
 
 /// The start tags of secret elements, their names XML names, with no closing tag
 /// of their own after them on the line. A start tag the line ends inside, its
-/// attributes going on on the next line, is one too: its value is there.
-fn secret_openers(line: &str, el: &Elements<'_>) -> Vec<(usize, String)> {
+/// attributes going on on the next line, is one too: its value is there. With
+/// `misread`, it gets those taken for self-closing here that XML reads as start
+/// tags ([`Misread`], 0.8.0).
+fn secret_openers(
+    line: &str,
+    literal: &[bool],
+    el: &Elements<'_>,
+    mut misread: Option<&mut Vec<Misread>>,
+) -> Vec<(usize, String)> {
     let b = line.as_bytes();
     // The next `>` at or after each byte, and where each element is last closed.
     let mut next_gt = vec![b.len(); b.len() + 1];
@@ -2046,6 +2164,19 @@ fn secret_openers(line: &str, el: &Elements<'_>) -> Vec<(usize, String)> {
         // Self-closing: no value follows. Closed again on this same line: there is
         // nothing to carry.
         if gt < b.len() && (line[..gt].ends_with('/') || closed_after(local, gt)) {
+            // The first `>` is that of a `/>` inside a quoted attribute value when XML
+            // reads a start tag here (0.8.0).
+            if let Some(misread) = misread.as_deref_mut()
+                && line[..gt].ends_with('/')
+                && let Some(tag) = tag_at(line, literal, open)
+                && tag.kind == TagKind::Start
+            {
+                misread.push(Misread {
+                    at: open,
+                    end: tag.end,
+                    name: local.to_string(),
+                });
+            }
             continue;
         }
         out.push((open, local.to_string()));

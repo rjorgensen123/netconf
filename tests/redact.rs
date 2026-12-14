@@ -1114,6 +1114,71 @@ fn an_attribute_on_the_tag_does_not_protect_the_secret() {
     }
 }
 
+/// A `/>` inside a quoted attribute value does not end the tag: the element is no
+/// self-closing one, and its value goes, in double and in single quotes.
+#[test]
+fn a_slash_gt_in_an_attribute_value_does_not_protect_the_secret() {
+    for (line, kept) in [
+        (
+            "<authentication-key junos:note=\"foo/>\">hunter2</authentication-key>",
+            "<authentication-key junos:note=\"foo/>\">",
+        ),
+        (
+            "<authentication-key junos:note='foo/>'>hunter2</authentication-key>",
+            "<authentication-key junos:note='foo/>'>",
+        ),
+    ] {
+        assert_eq!(r(line), format!("{kept}{REDACTED}</authentication-key>"));
+    }
+}
+
+/// The same over several lines: the element is opened, and the value on the lines
+/// after it goes until its closing tag.
+#[test]
+fn a_slash_gt_in_an_attribute_value_does_not_protect_a_multiline_secret() {
+    for open in [
+        "<authentication-key junos:note=\"foo/>\">",
+        "<authentication-key junos:note='foo/>'>",
+    ] {
+        let xml = format!("{open}\n  hunter2\n</authentication-key>\n<name>kept</name>");
+        assert_eq!(
+            r(&xml),
+            format!("{open}\n  {REDACTED}\n</authentication-key>\n<name>kept</name>")
+        );
+    }
+}
+
+/// A `>` alone inside a quoted attribute value: the value goes, and the attribute
+/// with it, on one line and over several lines.
+#[test]
+fn a_gt_in_an_attribute_value_does_not_protect_the_secret() {
+    let line = "<authentication-key junos:note=\"foo>\">hunter2</authentication-key>";
+    assert_eq!(r(line), format!("<authentication-key {REDACTED}"));
+    let xml = "<authentication-key junos:note=\"foo>\">\n  hunter2\n</authentication-key>";
+    assert_eq!(
+        r(xml),
+        format!("<authentication-key {REDACTED}\n  {REDACTED}\n</authentication-key>")
+    );
+}
+
+/// A secret element that does close itself, with a `/>` inside an attribute value,
+/// has nothing to hide, and what follows it is read as before.
+#[test]
+fn a_self_closing_element_with_a_slash_gt_in_an_attribute_value_is_untouched() {
+    for text in [
+        "<authentication-key junos:note=\"foo/>\"/>",
+        "<authentication-key junos:note='foo/>'/>\n<name>kept</name>",
+        "<authentication-key junos:note=\"foo/>\"/><name>kept</name>",
+    ] {
+        assert_eq!(r(text), text);
+    }
+    let text = "<authentication-key junos:note=\"foo/>\"/><secret>hunter2</secret>";
+    assert_eq!(
+        r(text),
+        format!("<authentication-key junos:note=\"foo/>\"/><secret>{REDACTED}</secret>")
+    );
+}
+
 /// A self-closing element carries no value, so there is nothing to redact and the
 /// line survives unchanged.
 #[test]
