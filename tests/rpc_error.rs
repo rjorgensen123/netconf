@@ -808,6 +808,67 @@ fn a_hello_with_an_element_left_open_is_refused() {
     }
 }
 
+/// **What the elements and capabilities of one hello hold is bounded** (0.8.0). Every
+/// element that opens is kept by its names, by the reader and by the XML reader, so
+/// without the bound a hello of open elements, or of very many capabilities, would make
+/// them hold many times its length. Past 1 MiB the hello is refused as `Protocol`, with
+/// the hello, while it is read. An ordinary hello is read as before.
+#[test]
+fn what_one_hello_holds_is_bounded() {
+    use netconf::rpc::parse_hello_capabilities;
+    // Each open `<a>` counts as a list of bytes, 24 bytes on a 64-bit target, and its
+    // name twice, so about 40 300 of them pass 1 MiB; 100 000, 300 KB of hello, pass it
+    // on a 32-bit target as well.
+    let nested = format!("<hello>{}", "<a>".repeat(100_000));
+    // Each capability counts its element, its text as it is read and the string it is
+    // kept as, about 70 bytes on a 64-bit target, so about 15 200 of them pass 1 MiB;
+    // 40 000, 1 MB of hello, pass it on a 32-bit target as well.
+    let many = format!(
+        "<hello><capabilities>{}</capabilities></hello>",
+        "<capability>u</capability>".repeat(40_000)
+    );
+    for hello in [&nested, &many] {
+        match parse_hello_capabilities(hello) {
+            Err(NetconfError::Protocol { detail, received }) => {
+                assert_eq!(
+                    detail,
+                    "hello: the device's hello exceeds the maximum (1048576 B) the elements \
+                     and capabilities of one hello may hold"
+                );
+                assert!(received.as_deref() == Some(hello.as_str()));
+            }
+            Err(e) => panic!("expected a Protocol error, got {:.300}", e.to_string()),
+            Ok(caps) => panic!("expected a Protocol error, got {} capabilities", caps.len()),
+        }
+    }
+
+    let capabilities = [
+        "urn:ietf:params:netconf:base:1.0",
+        "urn:ietf:params:netconf:base:1.1",
+        "urn:ietf:params:netconf:capability:candidate:1.0",
+        "urn:ietf:params:netconf:capability:confirmed-commit:1.0",
+        "urn:ietf:params:netconf:capability:validate:1.0",
+        "urn:ietf:params:netconf:capability:url:1.0?scheme=http,ftp,file",
+        "urn:ietf:params:xml:ns:netconf:base:1.0",
+        "urn:ietf:params:xml:ns:netconf:capability:candidate:1.0",
+        "urn:ietf:params:xml:ns:yang:ietf-netconf-monitoring",
+        "http://xml.juniper.net/netconf/junos/1.0",
+        "http://xml.juniper.net/dmi/system/1.0",
+    ];
+    let ordinary = format!(
+        "<hello xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\">\n  <capabilities>\n{}  \
+         </capabilities>\n  <session-id>4711</session-id>\n</hello>\n",
+        capabilities
+            .iter()
+            .map(|c| format!("    <capability>{c}</capability>\n"))
+            .collect::<String>()
+    );
+    assert_eq!(
+        parse_hello_capabilities(&ordinary).expect("an ordinary hello"),
+        capabilities
+    );
+}
+
 /// A fatal `<rpc-error>` is the device's answer whatever wraps it: `Device`, not
 /// `Protocol`. The error is the more specific answer, and this is on purpose.
 #[test]

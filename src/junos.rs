@@ -9,7 +9,7 @@ use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
 use quick_xml::{Reader, Writer, XmlVersion};
 
 use crate::error::{ConfirmedCheck, DeviceChanged, NetconfError};
-use crate::rpc::local_eq;
+use crate::rpc::{MAX_COMMIT_HISTORY, local_eq};
 use crate::session::{Action, NetconfSession};
 use crate::transport::{NetconfTransport, ReplyBudget};
 use crate::wire::printable;
@@ -925,13 +925,51 @@ fn date_time_seconds(e: &BytesStart<'_>) -> Option<String> {
     })
 }
 
+/// What each `<commit-history>` entry costs against [`MAX_COMMIT_HISTORY`] besides its
+/// fields (0.8.0): the `CommitEntry` it is kept in.
+const COMMIT_ENTRY_COST: usize = size_of::<CommitEntry>();
+
+/// What each field of an entry costs against [`MAX_COMMIT_HISTORY`] besides its name
+/// and its text (0.8.0): the name and the text it is kept as.
+const COMMIT_FIELD_COST: usize = size_of::<(String, String)>();
+
+/// How much the entries of a commit history have gathered, their text, their names
+/// and the fixed costs, held to [`MAX_COMMIT_HISTORY`] (0.8.0).
+struct HistoryGathered<'a> {
+    /// The bytes counted so far.
+    used: usize,
+    /// The reply, for the refusal to carry.
+    reply: &'a str,
+}
+
+impl HistoryGathered<'_> {
+    /// Count `n` more bytes before they are gathered: `Protocol`, carrying the reply,
+    /// when that would take the history past [`MAX_COMMIT_HISTORY`].
+    fn take(&mut self, n: usize) -> Result<(), NetconfError> {
+        match self.used.checked_add(n) {
+            Some(used) if used <= MAX_COMMIT_HISTORY => {
+                self.used = used;
+                Ok(())
+            }
+            _ => Err(NetconfError::protocol_with(
+                format!(
+                    "commit information: the device's commit history exceeds the maximum \
+                     ({MAX_COMMIT_HISTORY} B) one reply may hold"
+                ),
+                self.reply,
+            )),
+        }
+    }
+}
+
 /// The `<commit-history>` entries of a `<get-commit-information>` reply, in the
 /// device's order — the newest first. Only a `<commit-history>` inside
 /// `<commit-information>` is an entry (0.8.0), and an empty `<commit-information/>`
 /// is a device that has not committed: no entries.
 ///
 /// A reply without `<commit-information>` — only `<ok/>`, only a warning — is not a
-/// commit history (0.8.0): it is `Protocol`, carrying the reply.
+/// commit history (0.8.0): it is `Protocol`, carrying the reply. So is a history that
+/// holds more than [`MAX_COMMIT_HISTORY`], 1 MiB, counted while it is read (0.8.0).
 ///
 /// What a `Protocol` error quotes of the document goes through `filter`, then is
 /// made printable (0.5.13).
@@ -940,6 +978,11 @@ fn commit_entries(
     filter: crate::rpc::Filter<'_>,
 ) -> Result<Vec<CommitEntry>, NetconfError> {
     let mut reader = Reader::from_str(xml);
+    // What the entries hold, held to `MAX_COMMIT_HISTORY` (0.8.0).
+    let mut gathered = HistoryGathered {
+        used: 0,
+        reply: xml,
+    };
     // Whether the reply holds a `<commit-information>`, and how many are open where
     // the reader stands: only the entries inside one are entries (0.8.0).
     let mut has_information = false;
@@ -955,14 +998,23 @@ fn commit_entries(
     // field (0.5.13).
     let mut seconds: Option<String> = None;
     let collapse = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Text outside every field is kept as `#text`, so it is not lost (0.5.13).
-    let take_loose = |loose: &mut String, fields: &mut Vec<(String, String)>| {
+    // Text outside every field is kept as `#text`, so it is not lost (0.5.13). The field
+    // and its name are counted before it is kept (0.8.0); the text was counted as it
+    // was read.
+    let take_loose = |loose: &mut String,
+                      fields: &mut Vec<(String, String)>,
+                      gathered: &mut HistoryGathered<'_>|
+     -> Result<(), NetconfError> {
         let t = collapse(loose);
         if !t.is_empty() {
+            gathered.take(COMMIT_FIELD_COST + "#text".len())?;
             fields.push(("#text".to_string(), t));
         }
         loose.clear();
+        Ok(())
     };
+    // `seconds`, a field of its own, with its name and its value (0.8.0).
+    let seconds_cost = |seconds: &str| COMMIT_FIELD_COST + "seconds".len() + seconds.len();
     loop {
         match reader.read_event() {
             Err(e) => {
@@ -986,9 +1038,14 @@ fn commit_entries(
                 {
                     in_entry = true;
                 } else if in_entry && field.is_none() {
-                    take_loose(&mut loose, &mut fields);
+                    take_loose(&mut loose, &mut fields, &mut gathered)?;
+                    // The field and its name, kept when it closes (0.8.0).
+                    gathered.take(COMMIT_FIELD_COST + name.len())?;
                     if local_eq(name.as_bytes(), b"date-time") {
                         seconds = date_time_seconds(&e);
+                        if let Some(s) = &seconds {
+                            gathered.take(seconds_cost(s))?;
+                        }
                     }
                     field = Some(name);
                     value.clear();
@@ -1005,20 +1062,24 @@ fn commit_entries(
                     && information_open > 0
                     && local_eq(name.as_bytes(), b"commit-history")
                 {
+                    gathered.take(COMMIT_ENTRY_COST)?;
                     entries.push(CommitEntry { fields: Vec::new() });
                 } else if in_entry && field.is_none() {
-                    take_loose(&mut loose, &mut fields);
+                    take_loose(&mut loose, &mut fields, &mut gathered)?;
                     let seconds = local_eq(name.as_bytes(), b"date-time")
                         .then(|| date_time_seconds(&e))
                         .flatten();
+                    gathered.take(COMMIT_FIELD_COST + name.len())?;
                     fields.push((name, String::new()));
                     if let Some(seconds) = seconds {
+                        gathered.take(seconds_cost(&seconds))?;
                         fields.push(("seconds".to_string(), seconds));
                     }
                 }
             }
             Ok(Event::Text(t)) if in_entry => {
                 let s = t.xml10_content();
+                gathered.take(s.len())?;
                 if field.is_some() {
                     value.push_str(&s);
                 } else {
@@ -1028,6 +1089,7 @@ fn commit_entries(
             // A value in CDATA is a value (0.5.13); it used to be skipped.
             Ok(Event::CData(t)) if in_entry => {
                 let s = t.into_inner();
+                gathered.take(s.len())?;
                 if field.is_some() {
                     value.push_str(&s);
                 } else {
@@ -1036,6 +1098,9 @@ fn commit_entries(
             }
             Ok(Event::GeneralRef(r)) => {
                 let s = crate::rpc::resolve_entity(&r, filter).map_err(|e| e.about(xml))?;
+                if in_entry {
+                    gathered.take(s.len())?;
+                }
                 if in_entry && field.is_some() {
                     value.push_str(&s);
                 } else if in_entry {
@@ -1051,7 +1116,8 @@ fn commit_entries(
                     }
                     field = None;
                 } else if field.is_none() && local_eq(name.as_bytes(), b"commit-history") {
-                    take_loose(&mut loose, &mut fields);
+                    take_loose(&mut loose, &mut fields, &mut gathered)?;
+                    gathered.take(COMMIT_ENTRY_COST)?;
                     entries.push(CommitEntry {
                         fields: std::mem::take(&mut fields),
                     });

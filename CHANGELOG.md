@@ -27,6 +27,9 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-14 — The secret filter took time that grew with the square of the line on three more
   shapes: many secret elements left open on one line, many statements before many tags, and end
   tags that close nothing. Its time grows with the line on them now. Its output is unchanged.
+- 2026-12-14 — What the commit history of one reply may hold, and what one hello may hold, is
+  bounded at 1 MiB each, and a reply or a hello past it is refused as `Protocol`. One made of empty
+  or open elements made the reader hold many times its length.
 
 ### Changed
 

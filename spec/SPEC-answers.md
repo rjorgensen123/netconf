@@ -166,13 +166,14 @@ characters, since the equipment takes a comment of up to 512 bytes on one line, 
 ASCII a character is a byte.
 
 **What the device sends is held to fixed upper bounds**: each message on the NETCONF stream, the
-number of chunks one message may come in, what the errors of one reply may hold, the text it writes
-on the error stream, its login banner, and what it sends after the close. Reaching a bound is never
-silent. A message past it, or a reply whose errors hold more, is refused as a failure of the
-conversation that says so, with what the device sent beside it; the error stream, the banner and the
-data after the close, which netconf only carries along, are cut, and the text says how much was
-kept. The bound on chunks exists because what the de-framer keeps to track the chunks would
-otherwise grow past the bound on the message itself.
+number of chunks one message may come in, what the errors of one reply may hold, what the commit
+history of one reply may hold, what the elements and capabilities of its hello may hold, the text it
+writes on the error stream, its login banner, and what it sends after the close. Reaching a bound is
+never silent. A message past it, a reply whose errors or commit history hold more, or a hello that
+holds more, is refused as a failure of the conversation that says so, with what the device sent
+beside it; the error stream, the banner and the data after the close, which netconf only carries
+along, are cut, and the text says how much was kept. The bound on chunks exists because what the
+de-framer keeps to track the chunks would otherwise grow past the bound on the message itself.
 
 **A reply larger than the bound on a message cannot be read.** NETCONF has no streaming of a single
 reply, so a large configuration is read in parts, subtree by subtree, and the caller has to be
@@ -229,3 +230,4 @@ Outside netconf:
 | Spec version | Date | What changed |
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
+| 0.1 | 2026-12-14 | Added: the bounds on the commit history and on the hello |

@@ -116,13 +116,17 @@ against the code, and the checks (`check_target`, `Timeouts::validate`, the comm
 `docs/API.md`.** Refused past a bound today: a message from the device over `DEFAULT_MAX_MESSAGE`
 (64 MiB) or in more than `MAX_CHUNKS` chunks, a chunk size of more than ten digits, a reply whose
 errors gather more than 1 MiB of the device's text and a fixed cost per error and per entry, a
-commit comment over `MAX_COMMIT_COMMENT` characters, a confirm timeout outside 1 to 65535 minutes,
-port 0, and `Timeouts` with a ceiling outside one to ten minutes. Capped, and the text says
-so: the device's stderr at 4096 bytes a session, the login banner at 4096 bytes, and what it sends
-after the close at `DEFAULT_MAX_MESSAGE`. Among inputs with no length limit: the host and the
+commit history in one reply that holds more than 1 MiB of the device's text and names and a fixed
+cost per entry and per field, a hello whose elements and capabilities hold more than 1 MiB of names
+and text and a fixed cost per element and per capability, a commit comment over
+`MAX_COMMIT_COMMENT` characters, a confirm timeout outside 1 to 65535 minutes, port 0, and
+`Timeouts` with a ceiling outside one to ten minutes. Capped, and the text says so: the device's
+stderr at 4096 bytes a session, the login banner at 4096 bytes, and what it sends after the close
+at `DEFAULT_MAX_MESSAGE`. Among inputs with no length limit: the host and the
 username (checked for being empty and for control characters, the host for whitespace too), a set
 payload, a filter, a command and the raw `rpc` request. Guards, for the message size, the chunk
-count, the chunk size, the errors of one reply and the commit comment:
+count, the chunk size, the errors of one reply, the commit history of one reply, the hello and the
+commit comment:
 `chunked_over_max_gives_protocol`, `eom_without_terminator_over_max_gives_protocol` and
 `a_whole_eom_message_over_max_gives_protocol` in `tests/framing.rs`, which fail when a decoder
 lets a chunk or a message past the cap it was given through (they set a small cap; the 64 MiB
@@ -132,7 +136,12 @@ value has no guard);
 there, which fails when a chunk size of eleven digits is not refused before its line feed;
 `the_text_the_errors_of_a_reply_gather_is_bounded` and `what_the_errors_of_a_reply_hold_is_bounded`
 in `tests/rpc_error.rs`, which fail when a reply whose errors reach the bound, by their text or by
-the fixed cost per error and per entry, is not refused as `Protocol`; and
+the fixed cost per error and per entry, is not refused as `Protocol`;
+`what_one_hello_holds_is_bounded` there, which fails when a hello past the bound, by nested open
+elements or by very many capabilities, is not refused as `Protocol` with the bound's text, or an
+ordinary hello is not read as before; `commit_history_refuses_a_history_past_the_bound` in
+`tests/junos.rs`, which fails when a history past the bound through many empty elements is not
+refused as `Protocol`, or when 50 ordinary entries are not read as before; and
 `a_commit_comment_is_at_most_512_characters` in
 `tests/junos.rs`, which fails when a comment over the limit is not refused, or is sent.
 

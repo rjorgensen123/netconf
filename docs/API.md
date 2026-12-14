@@ -392,7 +392,15 @@ hello, and nowhere else. A hello with no capabilities
 is `Protocol`, and so is one that is not UTF-8, that does not parse as XML, or that uses an entity
 other than the five predefined ones and character references anywhere in its text; attribute
 values are not read. A hello that ends with an element left open is `Protocol`, as a reply is:
-`hello: incomplete XML (unclosed elements at EOF)`, with the hello in `received`. Before the
+`hello: incomplete XML (unclosed elements at EOF)`, with the hello in `received`. A hello whose
+elements and capabilities hold more than 1 MiB, 1048576 bytes, together is `Protocol` (0.8.0):
+the names of every element that opens, as written and local, and the text of every capability,
+counted as they are read, with what making a capability printable adds, and a fixed cost for each
+element and for each capability kept, near what each takes in memory: `hello: the device's hello
+exceeds the maximum (1048576 B) the elements and capabilities of one hello may hold`, with the
+hello in `received`. It is counted while the hello is read, so a hello of open elements is refused
+where it passes the bound, not at its end; an element counts when it opens, whether or not it
+closes. Before the
 `<hello>` and after it, only whitespace, comments, processing instructions, the XML declaration
 and a doctype may stand, as in a reply: a second element, text, a CDATA section or a reference
 there is `Protocol`, `hello has <what> outside its root element — refusing to read it`,
@@ -732,7 +740,8 @@ commit before it: <entry>. The last commit now:
 <entry>. Nothing is recorded for it, so the commit that confirms it is not checked against it; a
 record an earlier `commit_confirmed` on this session left stays``. The next `commit` is checked
 against that record; with none, the commit that confirms is not checked. A history that
-cannot be read before the commit fails the call with nothing committed, and a `Protocol` error
+cannot be read before the commit, a history past the bound given under `commit_history()` below
+among them, fails the call with nothing committed, and a `Protocol` error
 from that read says so (0.8.0): its text is ``the commit history could not be read before the
 confirmed commit, and nothing was committed: <detail>``, `<detail>` being the read's own, with the
 same `received`. Any other error from that read comes as it is. A reply without
@@ -832,7 +841,10 @@ is a read, refused without a policy; every text comes as the policy lets it thro
 printable. A reply without a first entry is `Protocol`; when it holds no `<commit-information>`
 at all, the text is `commit information: the reply has no <commit-information> — the device has
 not given its commit history` (0.8.0), and only a `<commit-history>` inside `<commit-information>`
-is an entry. The crate reads what the device holds and
+is an entry. A history that holds more than 1 MiB (1048576 bytes), the text and the names of the
+fields of every entry and a fixed cost for each entry and each field, is `Protocol` (0.8.0):
+`commit information: the device's commit history exceeds the maximum (1048576 B) one reply may
+hold`. The crate reads what the device holds and
 judges nothing: a commit that took effect is in it, with the user it was made as, and the
 consumer knows what it sent.
 
@@ -2007,7 +2019,7 @@ pub const BASE_1_0: &str = "urn:ietf:params:xml:ns:netconf:base:1.0";
 pub const BASE_1_1: &str = "urn:ietf:params:xml:ns:netconf:base:1.1";
 pub fn client_hello(offer_1_1: bool) -> String;
 pub fn wrap_rpc(message_id: u64, inner: &str) -> String;
-pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError>; // the document must be a <hello>, and the capabilities those of its <capabilities>; a Protocol error carries the document in received, redacted, and what it quotes of it redacted
+pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError>; // the document must be a <hello>, and the capabilities those of its <capabilities>; a hello whose elements and capabilities hold more than 1 MiB is Protocol (§2); a Protocol error carries the document in received, redacted, and what it quotes of it redacted
 pub fn parse_rpc_reply(xml: &str) -> Result<Vec<DeviceError>, NetconfError>; // the checks in §2 but the message-id and UTF-8, which are the session's; a Protocol error carrying the reply; Ok = the warnings; the device's text in an error, and what a Protocol error quotes and carries of the reply, redacted with redact_secrets
 pub fn reply_message_id(xml: &str) -> Option<u64>; // digits, no leading zero, any u64 — the session itself compares the text, never this number
 pub fn hello_session_id(xml: &str) -> Option<u64>; // read as RFC 6241's unsignedInt — digits, no leading zero, at most 4294967295

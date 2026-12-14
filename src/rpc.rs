@@ -221,7 +221,8 @@ pub fn wrap_rpc(message_id: u64, inner: &str) -> String {
 /// another root is `Protocol`, as a reply that is no `<rpc-reply>` is. So is one
 /// that ends with an element left open (0.8.0), as a reply is, and one with anything
 /// outside its root but whitespace, comments, processing instructions, the
-/// declaration and a doctype (0.8.0).
+/// declaration and a doctype (0.8.0). So is a hello whose elements and capabilities
+/// hold more than 1 MiB, counted while it is read (0.8.0).
 pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
     hello_capabilities(xml).map_err(without_policy)
 }
@@ -231,6 +232,11 @@ pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> 
 fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
     let mut reader = Reader::from_str(xml);
     let filter: Filter<'_> = &no_policy;
+    // What the hello holds, held to `MAX_HELLO` (0.8.0).
+    let mut gathered = HelloGathered {
+        used: 0,
+        hello: xml,
+    };
     let mut caps = Vec::new();
     let mut in_cap = false;
     let mut cur = String::new();
@@ -276,6 +282,9 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
                     return Err(not_a_hello(name));
                 }
                 root_seen = true;
+                // The element counts its fixed cost, its name as written, which the XML
+                // reader keeps, and its local name, which is kept here (0.8.0).
+                gathered.take(OPEN_ELEMENT_COST + e.name().as_ref().len() + name.len())?;
                 open.push(name.to_vec());
                 // `<hello><capabilities><capability>`, and nowhere else.
                 in_cap = open.len() == 3
@@ -294,13 +303,18 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
                 root_seen = true;
             }
             Ok(Event::Text(t)) if in_cap => {
-                cur.push_str(&t.xml10_content());
+                let s = t.xml10_content();
+                gathered.take(s.len())?;
+                cur.push_str(&s);
             }
             Ok(Event::GeneralRef(r)) if in_cap => {
-                cur.push_str(&resolve_entity(&r, filter).map_err(|e| e.about(xml))?);
+                let s = resolve_entity(&r, filter).map_err(|e| e.about(xml))?;
+                gathered.take(s.len())?;
+                cur.push_str(&s);
             }
             // A capability in CDATA is a capability (0.5.13); it used to be skipped.
             Ok(Event::CData(t)) if in_cap => {
+                gathered.take(t.len())?;
                 cur.push_str(&t);
             }
             // An entity anywhere else in the hello must still be one we know.
@@ -311,8 +325,12 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
                 if in_cap {
                     // Made printable, as the device's text is wherever the crate
                     // hands it on (0.5.13); a capability holds nothing secret.
-                    let v = printable(cur.trim());
+                    let text = cur.trim();
+                    let v = printable(text);
                     if !v.is_empty() {
+                        // The text was counted as it was read; the capability is
+                        // counted with what making it printable added (0.8.0).
+                        gathered.take(CAPABILITY_COST + v.len().saturating_sub(text.len()))?;
                         caps.push(v);
                     }
                 }
@@ -502,6 +520,32 @@ const OTHER_ENTRY_COST: usize = size_of::<(String, String)>();
 /// (0.8.0): the string it is kept as.
 const INFO_PART_COST: usize = size_of::<String>();
 
+/// The most the commit history of one `<get-commit-information>` reply may hold, in
+/// bytes (0.8.0): the text of every field of every `<commit-history>` entry and the
+/// text kept outside its fields, counted as they are read, the names of the fields,
+/// `seconds` with its value, and a fixed cost for each entry and each field — see
+/// `commit_entries` in `junos.rs`. Each element in an entry is kept as a field, so
+/// without the bound a reply of empty elements would make the reader hold many times
+/// its length.
+pub(crate) const MAX_COMMIT_HISTORY: usize = 1024 * 1024;
+
+/// The most the elements and capabilities of one `<hello>` may hold, in bytes
+/// (0.8.0): for every element that opens, its name as written and its local name, the
+/// text of every capability, counted as they are read, what making a capability
+/// printable adds, and a fixed cost for each element and each capability kept. Every
+/// element that opens is kept by its names, by the reader of the hello and by the XML
+/// reader, so without the bound a hello of open elements would make them hold many
+/// times its length.
+const MAX_HELLO: usize = 1024 * 1024;
+
+/// What each element that opens in a hello costs against [`MAX_HELLO`] besides its
+/// names (0.8.0): the list of bytes its local name is kept in.
+const OPEN_ELEMENT_COST: usize = size_of::<Vec<u8>>();
+
+/// What each capability kept costs against [`MAX_HELLO`] besides its text (0.8.0):
+/// the string it is kept as.
+const CAPABILITY_COST: usize = size_of::<String>();
+
 /// How much the errors of a reply have gathered, their text and the fixed costs,
 /// held to [`MAX_ERROR_TEXT`].
 struct Gathered<'a> {
@@ -526,6 +570,35 @@ impl Gathered<'_> {
                      the errors of one reply may hold"
                 ),
                 self.reply,
+            )),
+        }
+    }
+}
+
+/// How much the reader of a hello has gathered, the names, the text and the fixed
+/// costs, held to [`MAX_HELLO`] (0.8.0).
+struct HelloGathered<'a> {
+    /// The bytes counted so far.
+    used: usize,
+    /// The hello, for the refusal to carry.
+    hello: &'a str,
+}
+
+impl HelloGathered<'_> {
+    /// Count `n` more bytes before they are gathered: `Protocol`, carrying the hello,
+    /// when that would take what the hello holds past [`MAX_HELLO`].
+    fn take(&mut self, n: usize) -> Result<(), NetconfError> {
+        match self.used.checked_add(n) {
+            Some(used) if used <= MAX_HELLO => {
+                self.used = used;
+                Ok(())
+            }
+            _ => Err(NetconfError::protocol_with(
+                format!(
+                    "hello: the device's hello exceeds the maximum ({MAX_HELLO} B) the elements \
+                     and capabilities of one hello may hold"
+                ),
+                self.hello,
             )),
         }
     }

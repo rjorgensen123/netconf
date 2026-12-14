@@ -2249,6 +2249,70 @@ async fn a_history_without_commit_information_after_a_confirmed_commit_is_commit
     }
 }
 
+/// The detail a commit history past the bound on what one reply may hold is refused
+/// with (0.8.0).
+const HISTORY_PAST_THE_BOUND: &str = "commit information: the device's commit history exceeds \
+     the maximum (1048576 B) one reply may hold";
+
+/// A `<get-commit-information>` reply with one entry of many empty elements, each kept
+/// as a field: far more is held than the reply is long.
+fn history_of_empty_elements() -> Vec<u8> {
+    // Each `<x/>` counts as a field, two strings of 24 bytes each on a 64-bit target,
+    // and its name, so about 21 400 of them pass 1 MiB; 50 000, 200 KB of reply, pass it
+    // on a 32-bit target as well.
+    eom(&format!(
+        "<rpc-reply xmlns=\"{BASE_1_0}\"><commit-information><commit-history>{}\
+         </commit-history></commit-information></rpc-reply>",
+        "<x/>".repeat(50_000)
+    ))
+}
+
+/// **What the commit history of one reply holds is bounded** (0.8.0). Each element in
+/// a `<commit-history>` is kept as a field, so without the bound a reply of empty
+/// elements would make the reader hold many times its length. Past 1 MiB the reply is
+/// refused as `Protocol`, carrying the reply. A history as long as Junos keeps, 50
+/// commits with a comment of the most a commit takes, is read as before.
+#[tokio::test]
+async fn commit_history_refuses_a_history_past_the_bound() {
+    let (mut s, _log) = session(vec![history_of_empty_elements()]).await;
+    match s.commit_history().await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(detail, HISTORY_PAST_THE_BOUND);
+            assert!(received.is_some_and(|r| r.contains("<x/><x/>")));
+        }
+        other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+    }
+
+    let entries: String = (0..50)
+        .map(|n| {
+            format!(
+                "<commit-history><sequence-number>{n}</sequence-number><user>user-{n}</user>\
+                 <client>netconf</client><date-time junos:seconds=\"{}\">2026-10-03 10:00:00 \
+                 UTC</date-time><log>{}</log></commit-history>",
+                1_791_021_600 - n,
+                "c".repeat(MAX_COMMIT_COMMENT)
+            )
+        })
+        .collect();
+    let (mut s, _log) = session(vec![eom(&format!(
+        "<rpc-reply xmlns=\"{BASE_1_0}\"><commit-information>{entries}</commit-information>\
+         </rpc-reply>"
+    ))])
+    .await;
+    let history = s.commit_history().await.unwrap();
+    assert_eq!(history.len(), 50);
+    for (n, record) in history.iter().enumerate() {
+        assert_eq!(record.sequence_number(), Some(n.to_string().as_str()));
+        assert_eq!(record.user(), Some(format!("user-{n}").as_str()));
+        assert_eq!(
+            record.seconds(),
+            Some((1_791_021_600 - n).to_string().as_str())
+        );
+        assert_eq!(record.log().map(str::len), Some(MAX_COMMIT_COMMENT));
+        assert_eq!(record.fields().len(), 6);
+    }
+}
+
 /// **A confirmed commit the session cannot tell as its own says what holds**
 /// (0.8.0): nothing is recorded for it, and the record an earlier
 /// `commit_confirmed` on the session left stays, as its text says.
