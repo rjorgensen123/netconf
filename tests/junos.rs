@@ -2001,6 +2001,76 @@ async fn unlock_returns_the_devices_answer() {
     is_the_answer_redacted(&s.unlock().await.unwrap());
 }
 
+/// An `<rpc-reply>` with nothing in it.
+const EMPTY_REPLY: &str = "<rpc-reply xmlns=\"urn:ietf:params:xml:ns:netconf:base:1.0\"/>";
+
+/// **A lock needs the device's `<ok/>`** (0.8.0): an empty reply is refused as
+/// `Protocol`, carrying the reply, and the session does not hold the lock, so an
+/// abort is refused with nothing sent.
+#[tokio::test]
+async fn a_lock_without_ok_is_refused_and_not_held() {
+    let (mut s, log) = session(vec![eom(EMPTY_REPLY)]).await;
+    match s.lock().await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "lock: the reply holds no <ok/> — the device has not confirmed the lock"
+            );
+            assert_eq!(received.as_deref(), Some(EMPTY_REPLY));
+        }
+        other => panic!("expected a Protocol refusal, got {other:?}"),
+    }
+    let sent_before = log.lock().unwrap().len();
+    match s.abort_change().await {
+        Err(NetconfError::Policy(m)) => assert!(m.contains("does not hold the lock"), "{m}"),
+        other => panic!("expected a Policy refusal, got {other:?}"),
+    }
+    assert_eq!(log.lock().unwrap().len(), sent_before, "{}", sent_str(&log));
+}
+
+/// **An unlock needs the device's `<ok/>`** (0.8.0): an empty reply is refused as
+/// `Protocol`, carrying the reply, and the session still holds the lock, so an abort
+/// discards and unlocks.
+#[tokio::test]
+async fn an_unlock_without_ok_is_refused_and_the_lock_still_held() {
+    let (mut s, log) = session(vec![
+        ok_reply_any(), // lock
+        eom(EMPTY_REPLY),
+        ok_reply_any(), // discard (abort)
+        ok_reply_any(), // unlock (abort)
+    ])
+    .await;
+    s.lock().await.unwrap();
+    match s.unlock().await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "unlock: the reply holds no <ok/> — the device has not confirmed the unlock"
+            );
+            assert_eq!(received.as_deref(), Some(EMPTY_REPLY));
+        }
+        other => panic!("expected a Protocol refusal, got {other:?}"),
+    }
+    s.abort_change().await.unwrap();
+    assert_eq!(sent_str(&log).matches("<unlock>").count(), 2);
+}
+
+/// **A warning beside the `<ok/>` does not matter** (0.8.0): the lock and the unlock
+/// go through.
+#[tokio::test]
+async fn a_lock_and_an_unlock_with_ok_and_a_warning_pass() {
+    let ok_and_a_warning = || {
+        eom(&format!(
+            "<rpc-reply xmlns=\"{BASE_1_0}\"><rpc-error>\
+             <error-severity>warning</error-severity><error-message>no effect</error-message>\
+             </rpc-error><ok/></rpc-reply>"
+        ))
+    };
+    let (mut s, _log) = session(vec![ok_and_a_warning(), ok_and_a_warning()]).await;
+    s.lock().await.unwrap();
+    s.unlock().await.unwrap();
+}
+
 /// **`load_configuration` returns the device's answer** (0.5.13), redacted as a
 /// reply is.
 #[tokio::test]

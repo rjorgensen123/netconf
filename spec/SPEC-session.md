@@ -165,7 +165,9 @@ shown.
 **The flow takes its own lock and holds it from before the load until after the commit.** The
 candidate is shared by everyone on the device; without the lock it can change between the compare
 and the commit, and what is committed is then not what was compared. The session remembers whether
-it holds the lock, and a lock taken with the raw request is not seen. Without the lock the second
+it holds the lock, and a lock taken with the raw request is not seen. A lock or an unlock counts
+only when the device confirms it with the ok of RFC 6241: any other answer without an error is
+refused, and what the session remembers of the lock stays as it was. Without the lock the second
 phase is refused with nothing sent, and so is an abort, since what is in the candidate may then be
 someone else's.
 
@@ -262,3 +264,4 @@ Outside netconf:
 | 0.1 | 2026-12-06 | First version |
 | 0.1 | 2026-12-14 | Corrected: which failures of the change flow discard and unlock |
 | 0.1 | 2026-12-15 | Corrected: what the session says after a reply it refused |
+| 0.1 | 2026-12-15 | A lock and an unlock need the device's `<ok/>` |

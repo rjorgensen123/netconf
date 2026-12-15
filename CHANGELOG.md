@@ -95,6 +95,9 @@ Every notable change to this crate is recorded here. The format follows
   without a wildcard no longer builds.
 - 2026-12-15 — The refusal of a change under a policy that permits none names the commit check too:
   `… no load, no commit, no commit check, no rollback, no lock and no discard …`.
+- 2026-12-15 — **Breaking for some callers.** `lock` and `unlock` took any reply without an error for
+  success. They succeed only when the reply holds `<ok/>`, as RFC 6241 has it; another reply is
+  refused as `Protocol`, and the session's record of the lock follows the `<ok/>`.
 
 ## [0.8.0-rc5] — 2026-12-10
 

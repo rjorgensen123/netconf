@@ -78,22 +78,38 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// [`unlock`](Self::unlock), [`discard_changes`](Self::discard_changes) and
     /// [`rollback`](Self::rollback) to 0, which throw away what is in the shared
     /// candidate, others' work included.
+    ///
+    /// **The lock is taken only when the device confirms it** (0.8.0): the reply holds
+    /// `<ok/>` as a child of `<rpc-reply>`, with or without a warning beside it, as
+    /// RFC 6241 §7.5 has it. Any other reply without an `<rpc-error>` is refused as
+    /// [`Protocol`](NetconfError::Protocol), carrying the reply as the policy lets it
+    /// out, and the session does not take itself to hold the lock. An `<rpc-error>` is
+    /// the device's [`Device`](NetconfError::Device) error.
     pub async fn lock(&mut self) -> Result<String, NetconfError> {
         self.permit(Action::Change)?;
         let reply = self
             .rpc("<lock><target><candidate/></target></lock>")
             .await?;
+        let reply = confirmed_by_ok("lock", reply)?;
         self.locked = true;
         Ok(reply)
     }
 
     /// Unlock the candidate database. Returns the device's `<rpc-reply>` (0.5.13) —
     /// see [`lock`](Self::lock).
+    ///
+    /// **The lock is let go of only when the device confirms it** (0.8.0): the reply
+    /// holds `<ok/>` as a child of `<rpc-reply>`, with or without a warning beside it,
+    /// as RFC 6241 §7.6 has it. Any other reply without an `<rpc-error>` is refused as
+    /// [`Protocol`](NetconfError::Protocol), carrying the reply as the policy lets it
+    /// out, and the session still takes itself to hold the lock. An `<rpc-error>` is
+    /// the device's [`Device`](NetconfError::Device) error.
     pub async fn unlock(&mut self) -> Result<String, NetconfError> {
         self.permit(Action::Change)?;
         let reply = self
             .rpc("<unlock><target><candidate/></target></unlock>")
             .await?;
+        let reply = confirmed_by_ok("unlock", reply)?;
         self.locked = false;
         Ok(reply)
     }
@@ -1574,6 +1590,53 @@ pub(crate) fn check_commit_comment(comment: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// `reply` to `what` — `lock` or `unlock` — when it holds the device's `<ok/>`
+/// (0.8.0); otherwise `Protocol`, carrying `reply`. The reply is the one
+/// [`rpc`](NetconfSession::rpc) returned, so it carries it as the policy lets it out.
+fn confirmed_by_ok(what: &str, reply: String) -> Result<String, NetconfError> {
+    if holds_ok(&reply) {
+        Ok(reply)
+    } else {
+        Err(NetconfError::protocol_with(
+            format!("{what}: the reply holds no <ok/> — the device has not confirmed the {what}"),
+            reply,
+        ))
+    }
+}
+
+/// Whether the `<rpc-reply>` in `xml` holds `<ok/>` as a child of its own (0.8.0),
+/// any prefix. An `<ok/>` further down — inside an `<rpc-error>` — is not one, and a
+/// reply the reader cannot read holds none.
+fn holds_ok(xml: &str) -> bool {
+    let mut reader = Reader::from_str(xml);
+    // How many elements are open where the reader stands, and whether the root is
+    // an `<rpc-reply>`.
+    let mut depth: usize = 0;
+    let mut in_reply = false;
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                let name = e.local_name();
+                let name = name.as_ref().as_bytes();
+                if depth == 0 {
+                    in_reply = local_eq(name, b"rpc-reply");
+                } else if depth == 1 && in_reply && local_eq(name, b"ok") {
+                    return true;
+                }
+                depth += 1;
+            }
+            Ok(Event::Empty(e)) => {
+                if depth == 1 && in_reply && local_eq(e.local_name().as_ref().as_bytes(), b"ok") {
+                    return true;
+                }
+            }
+            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
+            Ok(Event::Eof) | Err(_) => return false,
+            Ok(_) => {}
+        }
+    }
 }
 
 /// Minimal XML escaping for text embedded in RPCs (`&`, `<`, `>`).

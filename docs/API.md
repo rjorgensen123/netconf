@@ -739,6 +739,13 @@ answers `lock`, `unlock` and `discard_changes` with `<ok/>`, and `load_configura
 answers comes back. Warnings in a reply that succeeds are in `take_warnings()`. The operations of
 §5 give back their requests' answers the same way.
 
+**`lock` and `unlock` succeed only on the device's `<ok/>`** (0.8.0), as RFC 6241 §7.5 and §7.6
+have it: a reply that holds no `<ok/>` as a child of `<rpc-reply>`, and no `<rpc-error>`, is
+refused as `Protocol` — `lock: the reply holds no <ok/> — the device has not confirmed the lock`,
+and the same with `unlock` — carrying the reply as the policy lets it out, and the session's own
+record of the lock is set or cleared only on the `<ok/>`; a warning beside the `<ok/>` does not
+matter, and an `<rpc-error>` is the device's `Device` error.
+
 **Every helper passes the session's policy first**, `confirmed_commit` excepted: it sends nothing
 and passes none. See `set_policy` in §2: no
 policy or `all_deny` refuses all the others before anything is sent; `load_configuration`,
