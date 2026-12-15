@@ -972,6 +972,152 @@ async fn a_fresh_diff_with_a_line_the_filter_does_not_read_is_drift() {
     assert!(!sent.contains("<commit-configuration"), "{sent:.300}");
 }
 
+/// What a session refuses a diff with when the filter passes its bound on open elements
+/// (0.8.0).
+const DIFF_PAST_THE_OPEN_BOUND: &str = "compare: the diff has more than 1024 elements open at \
+     once, the most the secret filter keeps track of: a <name> written as it is in a text \
+     counts as one until it is closed — the diff is refused";
+
+/// A diff of 1025 lines that each name a customer in a description, `<cust-N>`, each of
+/// which the filter reads as an element opened: as the device writes it in the reply,
+/// as the diff reads, and as the filter lets it out, ending in the marker at the 1025th.
+fn descriptions_past_the_open_bound() -> (String, String, String) {
+    let lines = |lt: &str, gt: &str| {
+        (1..=1025)
+            .map(|n| format!("+   description \"{lt}cust-{n}{gt}\";"))
+            .collect::<Vec<_>>()
+    };
+    let head = "[edit interfaces ge-0/0/1]";
+    let diff = lines("<", ">");
+    (
+        format!("{head}\n{}", lines("&lt;", "&gt;").join("\n")),
+        format!("{head}\n{}", diff.join("\n")),
+        format!(
+            "{head}\n{}\n[SENSITIVE: more than 1024 elements are open at once, the most \
+             netconf's filter keeps track of; this line and what follows are hidden — \
+             allow_secrets() on the policy shows them]",
+            diff[..1024].join("\n")
+        ),
+    )
+}
+
+/// **`compare` refuses a diff with more elements open at once than the filter keeps track
+/// of** (0.8.0): `Protocol`, carrying the diff as the filter lets it out. The reply itself
+/// was read, so the session goes on.
+#[tokio::test]
+async fn compare_refuses_a_diff_past_the_filters_bound_on_open_elements() {
+    let (body, _, filtered) = descriptions_past_the_open_bound();
+    let (mut s, _log) = session(vec![diff_reply(&body)]).await;
+    match s.compare().await {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(detail, DIFF_PAST_THE_OPEN_BOUND);
+            assert_eq!(received.as_deref(), Some(filtered.as_str()));
+        }
+        other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+    }
+    assert_eq!(s.unanswered(), None);
+}
+
+/// **`prepare_change` refuses a diff with more elements open at once than the filter keeps
+/// track of** (0.8.0), and cleans up as after any failure to read the diff: the candidate
+/// is discarded and the lock let go, with the device's answers to all four requests, and
+/// the session goes on.
+#[tokio::test]
+async fn prepare_change_refuses_a_diff_past_the_filters_bound_on_open_elements() {
+    let (body, _, filtered) = descriptions_past_the_open_bound();
+    let (mut s, log) = session(vec![
+        ok_reply(),        // lock
+        ok_reply(),        // load
+        diff_reply(&body), // compare
+        ok_reply(),        // discard (cleanup)
+        ok_reply(),        // unlock (cleanup)
+    ])
+    .await;
+    match s
+        .prepare_change(PAYLOAD, Format::Set, LoadAction::Merge)
+        .await
+    {
+        Err(NetconfError::WithReplies { replies, error }) => {
+            let names: Vec<&str> = replies.iter().map(|(name, _)| *name).collect();
+            assert_eq!(
+                names,
+                ["lock", "load-configuration", "discard-changes", "unlock"]
+            );
+            match *error {
+                NetconfError::Protocol { detail, received } => {
+                    assert_eq!(detail, DIFF_PAST_THE_OPEN_BOUND);
+                    assert_eq!(received.as_deref(), Some(filtered.as_str()));
+                }
+                other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+            }
+        }
+        other => panic!("expected WithReplies, got {:.300}", format!("{other:?}")),
+    }
+    let sent = sent_str(&log);
+    assert!(
+        sent.contains("<discard-changes/>") && sent.contains("<unlock>"),
+        "{sent:.300}"
+    );
+    assert_eq!(s.unanswered(), None);
+}
+
+/// **`confirm_commit` refuses a fresh diff that drifted past the filter's bound on open
+/// elements** (0.8.0), for a change `prepare_change` built: `Protocol` in place of the
+/// drift, nothing committed, and the candidate discarded and unlocked.
+#[tokio::test]
+async fn confirm_commit_refuses_a_drifted_diff_past_the_filters_bound_on_open_elements() {
+    let (body, _, _) = descriptions_past_the_open_bound();
+    let (mut s, log) = session(vec![
+        ok_reply(),               // lock
+        ok_reply(),               // load
+        diff_reply("+ approved"), // compare (prepare)
+        diff_reply(&body),        // compare (confirm)
+        ok_reply(),               // discard
+        ok_reply(),               // unlock
+    ])
+    .await;
+    let prepared = s
+        .prepare_change(PAYLOAD, Format::Set, LoadAction::Merge)
+        .await
+        .unwrap();
+    match after_cleanup(s.confirm_commit(&prepared, "job").await) {
+        Err(NetconfError::Protocol { detail, .. }) => {
+            assert_eq!(detail, DIFF_PAST_THE_OPEN_BOUND)
+        }
+        other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+    }
+    let sent = sent_str(&log);
+    assert!(!sent.contains("<commit-configuration"), "{sent:.300}");
+}
+
+/// **A fresh diff past the filter's bound on open elements is drift** (0.8.0), for a change
+/// built from a stored diff. Filtered, both diffs end at the line that passes the bound in
+/// one marker, so a fresh diff that differs only after it read as the same diff, and the
+/// commit went in.
+#[tokio::test]
+async fn a_fresh_diff_past_the_filters_bound_on_open_elements_is_drift() {
+    let (body, approved, _) = descriptions_past_the_open_bound();
+    let stored = netconf::redact_secrets(&approved);
+    let fresh_body = format!("{body}\n+   description \"added after the bound\";");
+    let (mut s, log) = session(vec![
+        ok_reply(),              // lock
+        diff_reply(&fresh_body), // compare (confirm)
+        ok_reply(),              // discard
+        ok_reply(),              // unlock
+    ])
+    .await;
+    s.lock().await.unwrap();
+    match after_cleanup(
+        s.confirm_commit(&netconf::PreparedChange::from_diff(stored.clone()), "job")
+            .await,
+    ) {
+        Err(NetconfError::Drift { fresh }) => assert!(fresh == stored, "{fresh:.300}"),
+        other => panic!("expected Drift, got {:.300}", format!("{other:?}")),
+    }
+    let sent = sent_str(&log);
+    assert!(!sent.contains("<commit-configuration"), "{sent:.300}");
+}
+
 /// **`confirm_commit` gives back the device's answer to the commit** (0.5.13), as
 /// `commit` does: Junos answers with `<commit-results>`, naming each routing engine
 /// that committed. It returned `()`, and the reply was dropped.

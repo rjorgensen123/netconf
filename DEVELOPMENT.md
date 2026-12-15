@@ -54,15 +54,16 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
   and the raw `rpc`:
   `what_the_device_returns_is_redacted_unless_the_policy_allows_secrets` in `tests/junos.rs`, which
   fails when a `$9$` password comes back as it was. Its time grows with its input. Guards, for
-  seven inputs whose time grew with their square:
+  eight inputs whose time grew with their square:
   `a_run_of_open_angle_brackets_is_read_in_linear_time`,
   `a_run_of_closing_tag_starts_is_read_in_linear_time`,
   `deep_xml_over_many_lines_is_read_in_linear_time`,
   `deep_text_blocks_over_many_lines_are_read_in_linear_time`,
   `many_statements_before_many_tags_are_read_in_linear_time`,
-  `end_tags_that_close_nothing_are_read_in_linear_time` and
-  `end_tags_that_close_nothing_over_many_lines_are_read_in_linear_time` in `tests/redact.rs`, which
-  fail when one of them takes five seconds or more.
+  `end_tags_that_close_nothing_are_read_in_linear_time`,
+  `end_tags_that_close_nothing_over_many_lines_are_read_in_linear_time` and
+  `lines_closing_an_element_deep_among_many_open_ones_are_read_in_linear_time` in
+  `tests/redact.rs`, which fail when one of them takes five seconds or more.
 - **The NETCONF layer is written against the `NetconfTransport` trait, and the transport owns
   time.** Only `src/russh_transport.rs` uses russh. `NetconfSession` keeps no clock:
   `RusshTransport` enforces the time limits, `MockTransport` does not. The session sends one
@@ -119,7 +120,11 @@ commit history in one reply that holds more than 1 MiB of the device's text and 
 cost per entry and per field, a hello whose elements and capabilities hold more than 1 MiB of names
 and text and a fixed cost per element and per capability, a reply that holds a line longer than
 256 KiB, the most the read filter reads in one line, when the policy filters (wherever else the
-filter meets such a line, it and everything after it are one marker), a commit comment over
+filter meets such a line, it and everything after it are one marker), a reply or a diff with more
+than `MAX_OPEN_ELEMENTS` (1024) elements open at once, the most the read filter keeps track of,
+when the policy filters (a `<name>` written as it is counts as one, also in text and inside quotes,
+until it is closed; wherever else, the line that passes the bound and everything after it are one
+marker), a commit comment over
 `MAX_COMMIT_COMMENT` characters, a confirm timeout outside 1 to 65535 minutes, port 0, and
 `Timeouts` with a ceiling outside one to ten minutes. Capped, and the text says so: the device's
 stderr at 4096 bytes a session, the login banner at 4096 bytes, and what it sends after the close
@@ -127,7 +132,7 @@ at `DEFAULT_MAX_MESSAGE`. Among inputs with no length limit: the host and the
 username (checked for being empty and for control characters, the host for whitespace too), a set
 payload, a filter, a command and the raw `rpc` request. Guards, for the message size, the chunk
 count, the chunk size, the errors of one reply, the commit history of one reply, the hello, the
-line the read filter reads and the commit comment:
+line the read filter reads, the elements open it keeps track of and the commit comment:
 `chunked_over_max_gives_protocol`, `eom_without_terminator_over_max_gives_protocol` and
 `a_whole_eom_message_over_max_gives_protocol` in `tests/framing.rs`, which fail when a decoder
 lets a chunk or a message past the cap it was given through (they set a small cap; the 64 MiB
@@ -156,7 +161,22 @@ after a certificate block or ordinary lines is not the marker with the line's le
 pass changes either; `a_line_of_exactly_the_bound_is_read` there, which fails when a line of
 exactly the bound, or the line after it, is not read as any line is;
 `a_line_past_the_bound_is_hidden_in_linear_time` there, which fails when 16 MB on one line takes
-five seconds or more; and
+five seconds or more;
+`a_reply_past_the_filters_bound_on_open_elements_is_refused_unless_secrets_are_allowed` in
+`tests/junos.rs`, which fails when a reply with 1025 elements open is not refused as `Protocol`
+with the bound's text and the filter's marker in place of the line that passes it, for
+`get_configuration` and the raw `rpc`, or is not returned whole under `allow_secrets`;
+`compare_refuses_a_diff_past_the_filters_bound_on_open_elements` and
+`prepare_change_refuses_a_diff_past_the_filters_bound_on_open_elements` in `tests/change.rs`, which
+fail when a diff of 1025 lines `description "<cust-N>";` is not refused with the bound's text, or
+`prepare_change` does not discard and unlock after it;
+`the_line_past_the_open_elements_bound_and_what_follows_it_are_one_marker` in `tests/redact.rs`,
+which fails when the line that opens the 1025th element and what follows it are not one marker, or
+a second pass changes it;
+`as_many_open_elements_as_the_filter_keeps_and_a_line_after_them_pass_unchanged` there, which fails
+when 1024 elements open and a line after them are not read as before;
+`lines_closing_an_element_deep_among_many_open_ones_are_read_in_linear_time` there, which fails when
+one element, 10 000 inside it and 10 000 lines that close the first take five seconds or more; and
 `a_commit_comment_is_at_most_512_characters` in
 `tests/junos.rs`, which fails when a comment over the limit is not refused, or is sent.
 

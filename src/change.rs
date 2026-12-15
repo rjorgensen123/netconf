@@ -179,10 +179,15 @@ impl<T: NetconfTransport> NetconfSession<T> {
             Ok(reply) => replies.push(("load-configuration", reply)),
             Err(e) => return Err(self.failed_after(replies, e).await),
         }
-        match self.compare_raw().await {
-            Ok(raw) => {
+        // A diff the filter cannot keep track of is refused as any failure to read it is
+        // (0.8.0), and cleaned up after the same way.
+        match self.compare_raw().await.and_then(|raw| {
+            let diff = self.shown_diff(&raw)?;
+            Ok((diff, raw))
+        }) {
+            Ok((diff, raw)) => {
                 let change = PreparedChange {
-                    diff: self.redacted(raw.clone()),
+                    diff,
                     replies,
                     raw: Some(raw),
                 };
@@ -285,24 +290,30 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // change inside a redacted value is a change. A change built from a stored
         // diff is compared with the fresh diff redacted the same way.
         let fresh = self.compare_raw().await?;
-        let same = match &approved.raw {
-            Some(raw) => fresh == *raw,
-            // A line the filter does not read ends both filtered diffs in a marker that
-            // carries only its length, so a change in it or after it would compare
-            // equal: under a policy that filters, such a fresh diff is drift, whatever
-            // the texts are (0.8.0).
+        // On drift, the fresh diff goes with the error, as the policy lets it through
+        // (0.5.13): the operator decides what to do about the change, and needs to see
+        // it. The cleanup after it discards the candidate as before.
+        let drift = match &approved.raw {
+            // For a change `prepare_change` built, a fresh diff the filter cannot keep
+            // track of is refused as `compare` refuses it (0.8.0).
+            Some(raw) => (fresh != *raw).then(|| self.shown_diff(&fresh)),
+            // The fresh diff is filtered once, to be compared and to go with a drift
+            // (0.8.0). A line the filter does not read, and the line that takes the
+            // elements open past the filter's bound, end both filtered diffs in a marker
+            // that says nothing of what it hides, so a change in it or after it would
+            // compare equal: under a policy that filters, such a fresh diff is drift,
+            // whatever the texts are (0.8.0).
             None => {
-                (self.secrets_allowed() || crate::redact::line_past_the_bound(&fresh).is_none())
-                    && self.redacted(fresh.clone()) == approved.diff
+                let shown = self.redaction(&fresh);
+                let same = (self.secrets_allowed()
+                    || (crate::redact::line_past_the_bound(&fresh).is_none()
+                        && !shown.too_many_open))
+                    && shown.text == approved.diff;
+                (!same).then_some(Ok(shown.text))
             }
         };
-        if !same {
-            // The fresh diff goes with the error, as the policy lets it through
-            // (0.5.13): the operator decides what to do about the change, and needs
-            // to see it. The cleanup after it discards the candidate as before.
-            return Err(NetconfError::Drift {
-                fresh: self.redacted(fresh),
-            });
+        if let Some(fresh) = drift {
+            return Err(NetconfError::Drift { fresh: fresh? });
         }
         // `commit` reports what came back to the commit itself: the device's refusal,
         // or `CommitUnanswered`.

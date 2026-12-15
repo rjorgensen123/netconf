@@ -13,8 +13,9 @@
 //! ## The design choice: conservative, but structure-preserving
 //!
 //! Redaction replaces the **value**, never the structure, as long as no line is longer
-//! than the filter reads (see [`Redactor::redact`]) and none holds a `\"`: from one
-//! on, the line is hidden up to the closing tags that end it. The path, the statement
+//! than the filter reads, no more elements are open at once than it keeps track of (see
+//! [`Redactor::redact`]) and no line holds a `\"`: from one on, the line is hidden up to
+//! the closing tags that end it. The path, the statement
 //! name, the `;`, `{`, `}` and `]`, the `[edit ...]` banners and the Junos annotation
 //! `## SECRET-DATA` all remain, so an operator can still read WHAT is changing —
 //! just not the secret itself. In doubt we redact **too much** rather than too
@@ -87,6 +88,29 @@ pub(crate) fn line_past_the_bound(text: &str) -> Option<usize> {
     text.split('\n')
         .map(str::len)
         .find(|&n| n > MAX_FILTER_LINE)
+}
+
+/// The most XML elements the filter keeps open at once (0.8.0): a line that closes one of
+/// them searches them all. A `<name>` written as it is counts as one, also in text and
+/// inside quotes, until it is closed.
+pub(crate) const MAX_OPEN_ELEMENTS: usize = 1024;
+
+/// What the line that takes the elements open past [`MAX_OPEN_ELEMENTS`], and everything
+/// after it in the text, are replaced with outside a secret element and a secret PEM block
+/// (0.8.0).
+fn past_the_open_bound() -> String {
+    format!(
+        "[SENSITIVE: more than {MAX_OPEN_ELEMENTS} elements are open at once, the most \
+         netconf's filter keeps track of; this line and what follows are hidden — \
+         allow_secrets() on the policy shows them]"
+    )
+}
+
+/// A text as the filter lets it out, and whether the filter stopped at the line that takes
+/// the elements open past [`MAX_OPEN_ELEMENTS`] (0.8.0).
+pub(crate) struct Redaction {
+    pub(crate) text: String,
+    pub(crate) too_many_open: bool,
 }
 
 /// A statement that carries a secret, as Junos writes it (0.5.13). `docs/Filter.md`
@@ -226,7 +250,8 @@ pub struct Redactor {}
 impl Redactor {
     /// Redact secrets out of configuration, diff or command text.
     /// The line structure — the number of lines, the indentation, the line endings —
-    /// is preserved exactly, as long as no line is longer than the filter reads.
+    /// is preserved exactly, as long as no line is longer than the filter reads and no
+    /// more elements are open at once than it keeps track of.
     ///
     /// A line longer than 256 KiB (262144 bytes) is not read (0.8.0): it and
     /// everything after it in the text are replaced by one marker that gives its length
@@ -236,6 +261,12 @@ impl Redactor {
     /// carries what it reads from one line to the next — the secret elements left open,
     /// the elements open, a PEM block — and cannot know what an unread line opened or
     /// closed, so the lines after it are hidden with it.
+    ///
+    /// The filter keeps at most 1024 elements open at once (0.8.0): a `<name>` written as
+    /// it is counts as one, also in text and inside quotes, until it is closed. The line
+    /// that takes the number past that, and everything after it, are replaced by one
+    /// marker that says so, or by [`REDACTED`] where the line begins inside a secret
+    /// element or a secret PEM block, as for a line past the length bound.
     ///
     /// Each line is read with its XML entities as the characters they stand for
     /// (0.5.13), so `&#x24;9&#x24;` is a `$9$` and `authentication-&#107;ey` a
@@ -249,6 +280,12 @@ impl Redactor {
     /// the line as it goes out. On unusual input a second pass can hide more than the
     /// first.
     pub fn redact(&self, text: &str) -> String {
+        self.redaction(text).text
+    }
+
+    /// [`redact`](Self::redact), with whether it stopped at the bound on open elements
+    /// (0.8.0), so a session learns it from the one pass.
+    pub(crate) fn redaction(&self, text: &str) -> Redaction {
         let mut out = String::with_capacity(text.len());
         let mut in_pem = Pem::Outside;
         // The names of the secret XML elements we are inside, opened on an earlier
@@ -292,10 +329,26 @@ impl Redactor {
                 None => (raw, false),
             };
             let view = View::of(line);
+            // Whether the line begins inside a secret element or a secret PEM block, for
+            // the marker of the bound on open elements (0.8.0).
+            let in_secret =
+                !in_secret_xml.is_empty() || !overlay.open.is_empty() || in_pem == Pem::Secret;
             let mut misread = Vec::new();
             let mut doc =
                 self.redact_line(&view, &mut in_pem, &mut in_secret_xml, &path, &mut misread);
-            path.advance(&doc);
+            // The line that takes the elements open past the bound, and the rest of the
+            // text, are one marker (0.8.0), chosen as for a line past the length bound.
+            if !path.advance(&doc) {
+                if in_secret {
+                    out.push_str(REDACTED);
+                } else {
+                    out.push_str(&past_the_open_bound());
+                }
+                return Redaction {
+                    text: out,
+                    too_many_open: true,
+                };
+            }
             // What the overlay hides is hidden after the rules and the state have read
             // the line, so they read it as they would without it (0.8.0).
             overlay.hide(&mut doc, &misread);
@@ -309,7 +362,10 @@ impl Redactor {
                 out.push('\r');
             }
         }
-        out
+        Redaction {
+            text: out,
+            too_many_open: false,
+        }
     }
 
     /// One line, read until the rules find nothing more to redact in it (0.5.13).
@@ -2321,10 +2377,15 @@ impl Path {
             .collect()
     }
 
-    /// Step past `doc`, a line as it goes out.
-    fn advance(&mut self, doc: &Doc) {
+    /// Step past `doc`, a line as it goes out. Whether the elements open stay within
+    /// [`MAX_OPEN_ELEMENTS`] at every tag on it (0.8.0); when they do not, the path is
+    /// left part-way and is not to be read again.
+    fn advance(&mut self, doc: &Doc) -> bool {
         for g in tags(&doc.text, &doc.literal) {
             step(&mut self.xml, &mut self.xml_names, &doc.text, &g);
+            if self.xml.len() > MAX_OPEN_ELEMENTS {
+                return false;
+            }
         }
         let trimmed = doc.text.trim();
         if let Some(banner) = trimmed
@@ -2333,7 +2394,7 @@ impl Path {
         {
             self.text = banner.split_whitespace().map(String::from).collect();
             self.blocks = vec![0];
-            return;
+            return true;
         }
         let words = words(doc);
         let mut header = Vec::new();
@@ -2353,6 +2414,7 @@ impl Path {
                 header.clear();
             }
         }
+        true
     }
 }
 

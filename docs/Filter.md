@@ -392,6 +392,15 @@ rather than too little.
   or a block whose label the filter does not know — the ordinary marker stands, as for any line
   there. The line count is then not kept, and a session whose policy redacts refuses a reply that
   holds such a line.
+- **the line that takes the elements open past 1024, and everything after it** — the filter keeps
+  track of at most 1024 elements open at once. A `<name>` written as it is counts as one, also in
+  text and inside quotes, until it is closed, so a diff with 1025 lines `description "<cust-N>";`
+  passes it. The line that takes the number past 1024 and the rest of the text become one marker:
+  `[SENSITIVE: more than 1024 elements are open at once, the most netconf's filter keeps track of;
+  this line and what follows are hidden — allow_secrets() on the policy shows them]`; where that
+  line begins inside a secret element, or a PEM block whose body is redacted, the ordinary marker
+  stands, as for a line past the length bound. A session whose policy redacts refuses a reply and
+  a diff the filter stopped in.
 
 The text is read as XML writes it: an entity is read as the character it stands for, so
 `&#x24;9&#x24;` is a `$9$`, and so is one written with leading zeros; a statement name that is a

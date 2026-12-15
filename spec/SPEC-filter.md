@@ -278,6 +278,15 @@ or closed, so hiding only the line could hide less than the filter would; hiding
 A session whose policy hides secrets refuses a reply that holds such a line, so the bound is not
 reached in silence.
 
+**The filter keeps track of at most 1024 elements open at once**: a line that closes an element
+deep among them searches them, so with no bound the time could grow with the square of the text.
+A `<name>` written as it is counts as one, also in text and inside quotes, until it is closed. The
+line that takes the number past the bound and everything after it are replaced by one marker that
+says so, or, where that line begins inside a secret block, by the ordinary marker, as for a line
+past the length bound; below the bound nothing changes. A session whose policy hides secrets
+refuses a reply and a diff in which the filter stopped there, so this bound is not reached in
+silence either, and for a change built from a stored diff such a fresh diff is drift.
+
 **Only a deliberate choice lets secrets through**: the secrets grant on the ordinary or the
 read-only policy, or the open policy; an error then carries the secrets its answer would. The policy
 that permits nothing hides them even with the grant, and so does a session with no policy. **Some
@@ -325,3 +334,4 @@ Outside netconf:
 | 0.1 | 2026-12-14 | Added: the longest line the read filter reads |
 | 0.1 | 2026-12-15 | Added: a line is hidden from a `\"` on |
 | 0.1 | 2026-12-15 | Corrected: what a second pass through the filter changes |
+| 0.1 | 2026-12-15 | Added: the most open elements the read filter keeps |

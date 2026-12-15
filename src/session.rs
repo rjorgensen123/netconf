@@ -86,8 +86,9 @@ enum Unanswered {
 /// what it holds, or in any other way. The record the session keeps after it says
 /// which.
 enum Failure {
-    /// The reply is not text, has a line longer than the filter reads, or is not a
-    /// readable `<rpc-reply>`.
+    /// The reply is not text, has a line longer than the filter reads, has more
+    /// elements open at once than the filter keeps track of, or is not a readable
+    /// `<rpc-reply>`.
     Refused(NetconfError),
     /// Every other failure, and the device's `<rpc-error>`.
     Other(NetconfError),
@@ -100,6 +101,15 @@ impl Failure {
             Failure::Refused(e) | Failure::Other(e) => e,
         }
     }
+}
+
+/// How a reply that came whole leaves the reading of it (0.8.0): through the policy's
+/// filter, filtered once as it is read, or as the device wrote it, for the crate's own
+/// reading.
+#[derive(Clone, Copy)]
+enum ReplyForm {
+    Filtered,
+    Raw,
 }
 
 impl<T: NetconfTransport> NetconfSession<T> {
@@ -408,19 +418,57 @@ impl<T: NetconfTransport> NetconfSession<T> {
         inner: &str,
         budget: ReplyBudget,
     ) -> Result<String, NetconfError> {
-        let xml = self.rpc_raw(inner, budget).await?;
-        Ok(self.redacted(xml))
+        // The reply is filtered as it is read (0.8.0), so that one the filter cannot keep
+        // track of is refused there.
+        match self.exchange(inner, budget, ReplyForm::Filtered).await {
+            Ok(xml) => Ok(xml),
+            Err(e) => Err(self.filtered(e)),
+        }
     }
 
     /// A reply as the policy lets it out: the device's secrets redacted unless the
-    /// policy lets them through (0.5.11). Every reply passes here before it leaves
-    /// the crate; a session with no policy bound has nothing that lets them out.
+    /// policy lets them through (0.5.11). What the device sent passes here, or
+    /// through [`redaction`](Self::redaction), before it leaves the crate; a session
+    /// with no policy bound has nothing that lets the secrets out.
     pub(crate) fn redacted(&self, xml: String) -> String {
         if self.secrets_allowed() {
             xml
         } else {
             crate::redact::redact_secrets(&xml)
         }
+    }
+
+    /// [`redacted`](Self::redacted), with whether the filter stopped at its bound on
+    /// open elements (0.8.0): never when the policy lets the secrets through, and the
+    /// filter does not run.
+    pub(crate) fn redaction(&self, text: &str) -> crate::redact::Redaction {
+        if self.secrets_allowed() {
+            crate::redact::Redaction {
+                text: text.to_string(),
+                too_many_open: false,
+            }
+        } else {
+            crate::redact::Redactor::default().redaction(text)
+        }
+    }
+
+    /// A diff as the policy lets it out (0.8.0), filtered once. One with more elements
+    /// open at once than the filter keeps track of is refused as `Protocol`, carrying
+    /// the diff as the filter lets it out: a change past that line could not be seen.
+    pub(crate) fn shown_diff(&self, diff: &str) -> Result<String, NetconfError> {
+        let shown = self.redaction(diff);
+        if shown.too_many_open {
+            return Err(NetconfError::protocol_with(
+                format!(
+                    "compare: the diff has more than {} elements open at once, the most the \
+                     secret filter keeps track of: a <name> written as it is in a text counts \
+                     as one until it is closed — the diff is refused",
+                    crate::redact::MAX_OPEN_ELEMENTS
+                ),
+                shown.text,
+            ));
+        }
+        Ok(shown.text)
     }
 
     /// An error as the policy lets it out (0.5.13): what the device sent, carried in
@@ -444,7 +492,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// [`rpc_with_budget`](Self::rpc_with_budget) before the redaction: the reply as
     /// the device wrote it. For the crate's own comparisons — the drift guard, the
     /// check over a confirmed commit — which must see the device's state whole, and
-    /// hand it on only through [`redacted`](Self::redacted). Nothing returned from
+    /// hand it on only filtered. Nothing returned from
     /// here may leave the crate unredacted.
     ///
     /// The reply is raw; an error is not. What the device sent that it carries is
@@ -454,7 +502,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
         inner: &str,
         budget: ReplyBudget,
     ) -> Result<String, NetconfError> {
-        match self.exchange(inner, budget).await {
+        match self.exchange(inner, budget, ReplyForm::Raw).await {
             Ok(xml) => Ok(xml),
             Err(e) => Err(self.filtered(e)),
         }
@@ -471,17 +519,24 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// that broken: its answer may still come, and a request sent now would read it
     /// as its own. Junos leaves `message-id` out of some replies, so nothing would
     /// tell. A reply that came whole and was refused for what it holds — not text, a
-    /// line longer than the filter reads, not a readable `<rpc-reply>` — leaves what
-    /// the request did on the device unknown (0.8.0). Either way the request is
-    /// recorded as unanswered, and every request after it is refused before anything
-    /// is sent. An `<rpc-error>` is the device's answer, and leaves the session as it
-    /// was.
+    /// line longer than the filter reads, more elements open at once than the filter
+    /// keeps track of, not a readable `<rpc-reply>` — leaves what the request did on
+    /// the device unknown (0.8.0). Either way the request is recorded as unanswered,
+    /// and every request after it is refused before anything is sent. An
+    /// `<rpc-error>` is the device's answer, and leaves the session as it was.
     ///
     /// The record is made before the request is sent, and cleared once its answer
     /// has been read (0.8.0). A call whose future is dropped while it waits — a
     /// timeout around it, a `select!` that takes another branch — leaves the record
     /// standing, with a reason of its own.
-    async fn exchange(&mut self, inner: &str, budget: ReplyBudget) -> Result<String, NetconfError> {
+    ///
+    /// The reply comes back in `form`: filtered under the policy, or raw (0.8.0).
+    async fn exchange(
+        &mut self,
+        inner: &str,
+        budget: ReplyBudget,
+        form: ReplyForm,
+    ) -> Result<String, NetconfError> {
         if let Some(refusal) = self.out_of_step() {
             return Err(refusal);
         }
@@ -521,7 +576,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
         });
         // A reply that came whole and was refused for what it holds has a reason of
         // its own (0.8.0): its answer has come.
-        let (mut answer, refused) = match self.send_and_read(inner).await {
+        let (mut answer, refused) = match self.send_and_read(inner, form).await {
             Ok(xml) => (Ok(xml), false),
             Err(Failure::Refused(e)) => (Err(e), true),
             Err(Failure::Other(e)) => (Err(e), false),
@@ -556,7 +611,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
     }
 
     /// The request on the wire and what comes back — see [`exchange`](Self::exchange).
-    async fn send_and_read(&mut self, inner: &str) -> Result<String, Failure> {
+    async fn send_and_read(&mut self, inner: &str, form: ReplyForm) -> Result<String, Failure> {
         let env = rpc::wrap_rpc(self.msg_id, inner);
         if let Err(e) = self
             .transport
@@ -568,7 +623,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
         let reply = read_message(&mut self.transport, &mut self.decoder)
             .await
             .map_err(Failure::Other)?;
-        self.take_reply(reply)
+        self.take_reply(reply, form)
     }
 
     /// The request this session sent and got no answer to, in words (0.7.0): which
@@ -643,12 +698,13 @@ impl<T: NetconfTransport> NetconfSession<T> {
 
     /// A reply as the session reads every one: text, the answer to the request just
     /// sent, and an `<rpc-reply>` — its errors failing the call, its warnings kept
-    /// for `take_warnings`. The reply as the device wrote it, when it is a success.
+    /// for `take_warnings`. The reply in `form`, when it is a success: as the device
+    /// wrote it, or through the policy's filter (0.8.0).
     ///
     /// A reply refused for what it holds is a [`Failure::Refused`]; a `message-id`
     /// that is not the request's, and the device's `<rpc-error>`, are
     /// [`Failure::Other`] (0.8.0).
-    fn take_reply(&mut self, reply: Vec<u8>) -> Result<String, Failure> {
+    fn take_reply(&mut self, reply: Vec<u8>, form: ReplyForm) -> Result<String, Failure> {
         // What came instead of text goes with the error, every byte of it (0.5.13).
         let xml = String::from_utf8(reply).map_err(|e| {
             Failure::Refused(NetconfError::protocol_with(
@@ -675,6 +731,28 @@ impl<T: NetconfTransport> NetconfSession<T> {
                 xml,
             )));
         }
+
+        // A reply that leaves filtered is filtered here, once (0.8.0): one with more
+        // elements open at once than the filter keeps track of is refused as one with a
+        // line past the bound is, with the reply as the filter lets it out, which hides
+        // the line that passes the bound and what follows it.
+        let filtered = match form {
+            ReplyForm::Filtered => {
+                let shown = self.redaction(&xml);
+                if shown.too_many_open {
+                    return Err(Failure::Refused(NetconfError::protocol_with(
+                        format!(
+                            "rpc-reply: the reply has more than {} elements open at once, the \
+                             most the secret filter keeps track of — the reply is refused",
+                            crate::redact::MAX_OPEN_ELEMENTS
+                        ),
+                        shown.text,
+                    )));
+                }
+                Some(shown.text)
+            }
+            ReplyForm::Raw => None,
+        };
 
         // The reply must be the answer to THIS request.
         //
@@ -737,7 +815,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
             .finish(|text| self.redacted(text));
         let warnings = rpc::split_reply_errors(read).map_err(Failure::Other)?;
         self.warnings.extend(warnings);
-        Ok(xml)
+        Ok(filtered.unwrap_or(xml))
     }
 
     /// `<close-session/>`, then close the transport. Returns the [`SessionEnd`]
@@ -858,7 +936,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
             }
             Err(e) => return Err(e),
         };
-        self.take_reply(reply)
+        self.take_reply(reply, ReplyForm::Raw)
             .map(|_| None)
             .map_err(Failure::into_error)
     }

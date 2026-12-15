@@ -2196,6 +2196,105 @@ fn a_line_of_exactly_the_bound_is_read() {
     );
 }
 
+/// The most elements the filter keeps open at once (0.8.0).
+const MAX_OPEN: usize = 1024;
+
+/// What the filter gives for the line that takes the elements open past [`MAX_OPEN`], and
+/// all that follows it, outside anything secret.
+fn past_the_open_bound() -> String {
+    "[SENSITIVE: more than 1024 elements are open at once, the most netconf's filter keeps \
+     track of; this line and what follows are hidden — allow_secrets() on the policy shows them]"
+        .to_string()
+}
+
+/// `n` lines that each open one element.
+fn opening_lines(n: usize) -> Vec<String> {
+    (1..=n).map(|i| format!("<e{i}>")).collect()
+}
+
+/// **As many elements open as the filter keeps track of, and a line after them, go out as
+/// they came** (0.8.0).
+#[test]
+fn as_many_open_elements_as_the_filter_keeps_and_a_line_after_them_pass_unchanged() {
+    let input = format!(
+        "{}\nset system host-name r1",
+        opening_lines(MAX_OPEN).join("\n")
+    );
+    assert_eq!(r(&input), input);
+}
+
+/// **The line that opens one element more than the filter keeps track of, and everything
+/// after it, are one marker** (0.8.0): what stands before it goes out as it does alone, a
+/// secret after it goes with it, and a second pass changes nothing.
+#[test]
+fn the_line_past_the_open_elements_bound_and_what_follows_it_are_one_marker() {
+    let lines = opening_lines(MAX_OPEN + 1);
+    let input = format!(
+        "{}\nset system radius-server 192.0.2.1 secret \"hunter2\"",
+        lines.join("\n")
+    );
+    let out = r(&input);
+    assert_eq!(
+        out,
+        format!(
+            "{}\n{}",
+            lines[..MAX_OPEN].join("\n"),
+            past_the_open_bound()
+        )
+    );
+    assert_eq!(r(&out), out, "not idempotent");
+}
+
+/// **The elements a line opens count while they are open** (0.8.0): a line that opens one
+/// more than the filter keeps track of passes the bound, though it closes them all again.
+#[test]
+fn elements_opened_and_closed_on_one_line_count_while_they_are_open() {
+    let line = format!(
+        "{}{}",
+        "<a>".repeat(MAX_OPEN + 1),
+        "</a>".repeat(MAX_OPEN + 1)
+    );
+    assert_eq!(
+        r(&format!(
+            "set system host-name r1\n{line}\nset system host-name r2"
+        )),
+        format!("set system host-name r1\n{}", past_the_open_bound())
+    );
+}
+
+/// **Inside something secret, the line past the open elements bound is the ordinary
+/// marker** (0.8.0), as a line past the length bound is there: in a secret element left
+/// open and in a private-key block. After a certificate block or ordinary lines it is the
+/// marker that names the bound. Either way a second pass changes nothing.
+#[test]
+fn the_line_past_the_open_elements_bound_inside_something_secret_is_the_ordinary_marker() {
+    let opened = "<a>".repeat(MAX_OPEN + 1);
+    for (before, closing, hidden) in [
+        ("<secret>", "</secret>", REDACTED.to_string()),
+        (
+            "-----BEGIN RSA PRIVATE KEY-----",
+            "-----END RSA PRIVATE KEY-----",
+            REDACTED.to_string(),
+        ),
+        (
+            "-----BEGIN CERTIFICATE-----",
+            "-----END CERTIFICATE-----",
+            past_the_open_bound(),
+        ),
+        (
+            "set system host-name r1",
+            "set system location building b1",
+            past_the_open_bound(),
+        ),
+    ] {
+        let out = r(&format!(
+            "{before}\n{closing}{opened}\nset system host-name r2"
+        ));
+        assert_eq!(out, format!("{before}\n{hidden}"), "after {before:?}");
+        assert_eq!(r(&out), out, "not idempotent after {before:?}");
+    }
+}
+
 /// How long the filter may take on the inputs below, which are read in a fraction of
 /// that, and took minutes while its time grew with the square of the input.
 const LINEAR_TIME: Duration = Duration::from_secs(5);
@@ -2226,10 +2325,11 @@ fn a_run_of_closing_tag_starts_is_read_in_linear_time() {
     );
 }
 
-/// Guards that the elements open around a line are not copied for every line (0.8.0).
+/// Guards that the elements open around a line are not copied for every line (0.8.0): as
+/// many open as the filter keeps, then many lines.
 #[test]
 fn deep_xml_over_many_lines_is_read_in_linear_time() {
-    let input = format!("{}{}", "<a>".repeat(30_000), "\n".repeat(30_000));
+    let input = format!("{}{}", "<a>".repeat(MAX_OPEN), "\n".repeat(30_000));
     assert_eq!(redacted_in_linear_time(&input), input);
 }
 
@@ -2244,14 +2344,7 @@ fn deep_text_blocks_over_many_lines_are_read_in_linear_time() {
 #[test]
 fn many_statements_before_many_tags_are_read_in_linear_time() {
     let input = format!("{}{}", "secret a ## ".repeat(15_000), "<x>".repeat(15_000));
-    assert_eq!(
-        redacted_in_linear_time(&input),
-        format!(
-            "{}{}",
-            format!("secret {REDACTED} ## ").repeat(15_000),
-            "<x>".repeat(15_000)
-        )
-    );
+    assert_eq!(redacted_in_linear_time(&input), past_the_open_bound());
 }
 
 /// Guards that an end tag that names no open element does not search every open element on its
@@ -2259,15 +2352,35 @@ fn many_statements_before_many_tags_are_read_in_linear_time() {
 #[test]
 fn end_tags_that_close_nothing_are_read_in_linear_time() {
     let input = format!("{}{}", "<a>".repeat(20_000), "</b>".repeat(20_000));
-    assert_eq!(redacted_in_linear_time(&input), input);
+    assert_eq!(redacted_in_linear_time(&input), past_the_open_bound());
 }
 
 /// Guards that an end tag that names no open element does not search every element open around
-/// its line (0.8.0).
+/// its line (0.8.0): as many open as the filter keeps, then many such lines.
 #[test]
 fn end_tags_that_close_nothing_over_many_lines_are_read_in_linear_time() {
-    let input = format!("{}{}", "<a>".repeat(20_000), "\n</b>".repeat(20_000));
+    let input = format!("{}{}", "<a>".repeat(MAX_OPEN), "\n</b>".repeat(20_000));
     assert_eq!(redacted_in_linear_time(&input), input);
+}
+
+/// Guards that a line that closes an element deep among the open ones walks no more of them
+/// than the filter keeps track of (0.8.0): one element, 10 000 inside it, then 10 000 lines
+/// whose closing tag of the first goes with a secret's value took seconds.
+#[test]
+fn lines_closing_an_element_deep_among_many_open_ones_are_read_in_linear_time() {
+    let input = format!(
+        "<b>{}{}",
+        "\n<a>".repeat(10_000),
+        "\nsecret x </b>".repeat(10_000)
+    );
+    assert_eq!(
+        redacted_in_linear_time(&input),
+        format!(
+            "<b>{}\n{}",
+            "\n<a>".repeat(MAX_OPEN - 1),
+            past_the_open_bound()
+        )
+    );
 }
 
 /// Guards that a line past the bound is not read (0.8.0): 16 MB of empty elements on one

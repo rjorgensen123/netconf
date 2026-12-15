@@ -744,9 +744,16 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// what others have left there. The same holds for the diff
     /// [`prepare_change`](Self::prepare_change) hands over and the one a
     /// [`ChangedSinceConfirmed`](NetconfError::ChangedSinceConfirmed) carries.
+    ///
+    /// **A diff with more than 1024 elements open at once is refused** (0.8.0) as
+    /// [`NetconfError::Protocol`] when the policy filters: the filter keeps track of no
+    /// more, and hides the line that passes that and what follows it, so a change there
+    /// could not be seen. A `<name>` written as it is counts as one, also in text and
+    /// inside quotes, until it is closed. The error carries the diff as the filter lets
+    /// it out.
     pub async fn compare(&mut self) -> Result<String, NetconfError> {
         let raw = self.compare_raw().await?;
-        Ok(self.redacted(raw))
+        self.shown_diff(&raw)
     }
 
     /// [`compare`](Self::compare) as the device wrote it, for the crate's own

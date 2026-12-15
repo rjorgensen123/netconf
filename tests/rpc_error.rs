@@ -819,9 +819,16 @@ fn what_one_hello_holds_is_bounded() {
     // Each open `<a>` counts as a list of bytes, 24 bytes on a 64-bit target, and its
     // name twice, so about 40 300 of them pass 1 MiB; 100 000, 300 KB of hello, pass it
     // on a 32-bit target as well. Both hellos are written on lines far shorter than the
-    // longest line the filter reads, so the hello they carry is read and not hidden; the
-    // line breaks between elements count for nothing.
+    // longest line the filter reads; the line breaks between elements count for nothing.
+    // The filter keeps 1024 open elements, so of this hello the error carries the first
+    // line, and its marker for the line that passes that and what follows.
     let nested = format!("<hello>{}", vec!["<a>".repeat(1000); 100].join("\n"));
+    let nested_shown = format!(
+        "<hello>{}\n[SENSITIVE: more than 1024 elements are open at once, the most \
+         netconf's filter keeps track of; this line and what follows are hidden — \
+         allow_secrets() on the policy shows them]",
+        "<a>".repeat(1000)
+    );
     // Each capability counts its element, its text as it is read and the string it is
     // kept as, about 70 bytes on a 64-bit target, so about 15 200 of them pass 1 MiB;
     // 40 000, 1 MB of hello, pass it on a 32-bit target as well.
@@ -829,7 +836,7 @@ fn what_one_hello_holds_is_bounded() {
         "<hello><capabilities>\n{}\n</capabilities></hello>",
         vec!["<capability>u</capability>".repeat(1000); 40].join("\n")
     );
-    for hello in [&nested, &many] {
+    for (hello, shown) in [(&nested, &nested_shown), (&many, &many)] {
         match parse_hello_capabilities(hello) {
             Err(NetconfError::Protocol { detail, received }) => {
                 assert_eq!(
@@ -837,7 +844,7 @@ fn what_one_hello_holds_is_bounded() {
                     "hello: the device's hello exceeds the maximum (1048576 B) the elements \
                      and capabilities of one hello may hold"
                 );
-                assert!(received.as_deref() == Some(hello.as_str()));
+                assert!(received.as_deref() == Some(shown.as_str()));
             }
             Err(e) => panic!("expected a Protocol error, got {:.300}", e.to_string()),
             Ok(caps) => panic!("expected a Protocol error, got {} capabilities", caps.len()),

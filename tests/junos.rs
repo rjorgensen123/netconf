@@ -1452,6 +1452,81 @@ async fn after_a_reply_with_a_line_past_the_filters_bound_the_refusal_says_it_ca
     }
 }
 
+/// A reply whose first line opens two elements and each of the 1023 lines after it one
+/// more, all closed on its last line: the 1023rd of those lines takes the elements open
+/// past the 1024 the filter keeps track of.
+fn reply_past_the_open_elements_bound() -> (String, String) {
+    let head = format!("<rpc-reply xmlns=\"{BASE_1_0}\"><output>");
+    let opened = vec!["<a>"; 1023];
+    let reply = format!(
+        "{head}\n{}\n{}</output></rpc-reply>",
+        opened.join("\n"),
+        "</a>".repeat(1023)
+    );
+    let filtered = format!(
+        "{head}\n{}\n[SENSITIVE: more than 1024 elements are open at once, the most netconf's \
+         filter keeps track of; this line and what follows are hidden — allow_secrets() on the \
+         policy shows them]",
+        opened[..1022].join("\n")
+    );
+    (reply, filtered)
+}
+
+/// **A reply with more elements open at once than the filter keeps track of is refused**
+/// (0.8.0) when the policy filters, typed read and raw `rpc` alike: `Protocol`, carrying
+/// the reply through the filter, which hides the line that passes the bound and what
+/// follows it. Under `allow_secrets` the filter does not run, and the reply comes whole.
+#[tokio::test]
+async fn a_reply_past_the_filters_bound_on_open_elements_is_refused_unless_secrets_are_allowed() {
+    let (reply, filtered) = reply_past_the_open_elements_bound();
+    let refused = |result: Result<String, NetconfError>| match result {
+        Err(NetconfError::Protocol { detail, received }) => {
+            assert_eq!(
+                detail,
+                "rpc-reply: the reply has more than 1024 elements open at once, the most the \
+                 secret filter keeps track of — the reply is refused"
+            );
+            assert_eq!(received.as_deref(), Some(filtered.as_str()));
+        }
+        other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+    };
+    let interfaces = Some("<configuration><interfaces/></configuration>");
+
+    let (mut s, _l) = session(vec![eom(&reply)]).await;
+    refused(s.get_configuration(interfaces).await);
+    let (mut s, _l) = session_without_policy(vec![eom(&reply)]).await;
+    refused(s.rpc("<get-configuration/>").await);
+
+    let (mut s, _l) = session(vec![eom(&reply)]).await;
+    s.set_policy(ConfigPolicy::with_default_floor().allow_secrets());
+    assert!(s.get_configuration(interfaces).await.unwrap() == reply);
+}
+
+/// **After a reply refused for more open elements than the filter keeps track of, the
+/// refusal says it came** (0.8.0): its answer has come, and what the request did on the
+/// device is not known.
+#[tokio::test]
+async fn after_a_reply_past_the_filters_bound_on_open_elements_the_refusal_says_it_came_whole() {
+    let (reply, _) = reply_past_the_open_elements_bound();
+    let (mut s, _l) = session_without_policy(vec![eom(&reply)]).await;
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => {
+            assert!(detail.ends_with("the reply is refused"), "{detail}");
+        }
+        other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+    }
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+            detail,
+            "the session is out of step, and sends nothing more — request 1 \
+             (<get-configuration>): a reply came whole and was refused. What the request \
+             did on the device is not known. Close the session, check that the device \
+             answers, and read its state on a new one"
+        ),
+        other => panic!("expected the out-of-step refusal, got {other:?}"),
+    }
+}
+
 /// **The confirming commit is withheld when the device changed** (0.5.12). After a
 /// confirmed commit the session records the device's last commit; the commit that
 /// is to confirm it first reads the commit information again and the candidate's

@@ -43,6 +43,11 @@ Every notable change to this crate is recorded here. The format follows
   of a string, so after one it could show the tail of a secret, or a secret later on the line. A
   line that holds a `\"` is hidden from the `\` to its end now, the closing tags the line ends in
   excepted, whether or not it holds a secret.
+- 2026-12-15 — **Breaking for some callers.** The secret filter keeps at most 1024 open elements.
+  It kept them without a bound, and a text that opened many and closed none took time that grew with
+  its square. Past the bound the line and what follows it are replaced by a marker. Under a policy
+  that filters, a reply past it is refused as `Protocol`, and so is a diff, where a `<name>` written
+  as it is in a text counts as an element until it is closed.
 
 ### Changed
 
