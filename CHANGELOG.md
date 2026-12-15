@@ -67,6 +67,9 @@ Every notable change to this crate is recorded here. The format follows
   the request did on the device is not known.` now. After data that no request asked for it says
   `More may come, and a new request would read it as its answer.` The session sends nothing more,
   as before.
+- 2026-12-15 — The documents said that a second pass through the secret filter changes nothing.
+  That holds for ordinary text; on unusual input a second pass can hide more than the first. They
+  say so now, and that under a policy that filters `diff()` is the text to store for `from_diff`.
 
 ## [0.8.0-rc5] — 2026-12-10
 

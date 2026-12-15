@@ -85,8 +85,10 @@ impl PreparedChange {
 
     /// The diff with the device's secrets redacted. Under a policy that lets secrets
     /// through, **this is the one to show the operator, to log and to store in an
-    /// audit trail**; under every other policy it equals [`diff`](Self::diff), since
-    /// the redaction is idempotent.
+    /// audit trail**; under every other policy it equals [`diff`](Self::diff) on
+    /// ordinary text, where a second pass of the redaction changes nothing. On unusual
+    /// input a second pass can hide more, so [`diff`](Self::diff) is the one to store
+    /// there.
     ///
     /// Never use it for the drift comparison or for hashing when the policy lets
     /// secrets through: redaction then changes the string, and a hash over it would
@@ -95,8 +97,9 @@ impl PreparedChange {
         crate::redact::redact_secrets(&self.diff)
     }
 
-    /// Whether the diff carries secrets from the device — only under a policy that
-    /// lets them through; see [`redacted_diff`](Self::redacted_diff).
+    /// Whether the diff carries secrets from the device: under a policy that lets
+    /// them through, and under another policy only where a second pass of the
+    /// redaction hides more than the first; see [`redacted_diff`](Self::redacted_diff).
     pub fn has_secrets(&self) -> bool {
         crate::redact::contains_secrets(&self.diff)
     }

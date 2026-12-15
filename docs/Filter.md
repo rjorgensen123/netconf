@@ -400,7 +400,8 @@ an element is read by its local name, with any namespace prefix and attributes, 
 value that runs over several lines is redacted on all of them. A secret in a comment, in a CDATA
 section or in text that came from `&lt;…&gt;` is read like any other text, and text that looks like
 the marker gets no pass. Text the filter does not touch goes out exactly as it came in, and a second
-pass over the filter's output changes nothing.
+pass over the filter's output of ordinary text changes nothing; on unusual input it can hide more
+than the first.
 
 ### The statements that carry a secret
 

@@ -983,7 +983,7 @@ pub struct PreparedChange {
 
 impl PreparedChange {
  pub fn from_diff(diff: String) -> Self; // from a diff carried across a restart; compared with a fresh diff filtered under the session's policy
- pub fn redacted_diff(&self) -> String; // equals diff unless the policy lets secrets through
+ pub fn redacted_diff(&self) -> String; // equals diff on ordinary text unless the policy lets secrets through
  pub fn has_secrets(&self) -> bool;
  pub fn fingerprint(&self) -> u64; // FNV-1a 64-bit, stable across processes — for log/audit, not security
 }
@@ -1025,7 +1025,9 @@ private field for this comparison alone, so a change inside a value the policy r
 too. A change built with `from_diff`, from a diff the consumer stored at approval, has no
 raw text and is compared with the fresh diff filtered under the session's policy. Under a policy
 that lets secrets through nothing is filtered, so a stored `redacted_diff()` of a diff that carries
-secrets never equals it, and every attempt ends as drift. Under a policy that filters, a fresh diff
+secrets never equals it, and every attempt ends as drift. Under a policy that filters, `diff()` is
+the text to store: `redacted_diff()` is that text filtered a second time, which on unusual input
+hides more (§7) and then ends as drift too. Under a policy that filters, a fresh diff
 with a line the filter does not read (§7) is drift for such a change, whatever the texts are
 (0.8.0). If anything changed in between, the consumer gets `NetconfError::Drift { fresh }`,
 carrying the fresh diff as the policy lets it through — redacted as `diff` is.
@@ -1440,9 +1442,10 @@ pub fn contains_secrets(text: &str) -> bool; // would redact_secrets change it? 
 
 `redact` preserves the **line structure exactly** — line count, indentation, line breaks,
 CRLF — as long as no line is longer than it reads (below). A redacted diff therefore still reads
-as a diff. It is **idempotent**: a second
+as a diff. On ordinary text it is **idempotent**: a second
 pass over its own output changes nothing. Each line is read until the rules find nothing more to
-redact in it, and the secret elements a line leaves open are read on the line as it goes out.
+redact in it, and the secret elements a line leaves open are read on the line as it goes out. On
+unusual input a second pass can hide more than the first.
 
 **A line longer than 256 KiB**, 262144 bytes, is not read (0.8.0): the filter holds many times a
 line in memory while it reads it. That line and everything after it in the text are replaced by

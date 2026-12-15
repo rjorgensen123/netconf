@@ -261,12 +261,13 @@ which field changed, and a filtered diff still reads as a diff. Where it cannot,
 safety net for lines the equipment marks as secret takes the whole value between the statement's
 name and the mark, and a value that runs into a closing tag takes the tag. After a `\"` on a line
 the filter does not know where a string ends, so the line is hidden from there on, whatever stands
-on it, up to the closing tags the line ends in. **A second pass changes
-nothing**, and text the filter does not touch goes out as it came in: the caller may filter again
-what the session already filtered, a diff it stores for instance, and must get the same text back,
-or the stored diff would no longer match a fresh one. **Device text is filtered before it is made
-printable**: once its control characters and line breaks are written out as escapes, they are no
-longer the separators the filter reads by, and that order lets secrets through.
+on it, up to the closing tags the line ends in. **A second pass changes nothing in ordinary text**,
+and text the filter does not touch goes out as it came in: the caller may filter again what the
+session already filtered, a diff it stores for instance, and gets the same text back. On unusual
+input a second pass can hide more than the first. A stored diff that was filtered twice then no
+longer matches a fresh one, and the change is refused as drift. **Device text is filtered before it
+is made printable**: once its control characters and line breaks are written out as escapes, they
+are no longer the separators the filter reads by, and that order lets secrets through.
 
 **A line longer than the filter reads is not read**: the filter holds many times a line while it
 reads it, so a line may be at most 256 KiB long. Such a line and everything after it in the text
@@ -323,3 +324,4 @@ Outside netconf:
 | 0.1 | 2026-12-14 | Corrected: what the safety net for marked lines takes |
 | 0.1 | 2026-12-14 | Added: the longest line the read filter reads |
 | 0.1 | 2026-12-15 | Added: a line is hidden from a `\"` on |
+| 0.1 | 2026-12-15 | Corrected: what a second pass through the filter changes |

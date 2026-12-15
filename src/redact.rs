@@ -243,10 +243,11 @@ impl Redactor {
     /// all. The marker itself gets no treatment of its own: text that looks like it
     /// is redacted like any other.
     ///
-    /// A second pass over the filter's own output changes nothing (0.5.13): each
-    /// line is read until the rules find nothing more to redact in it, and the
-    /// secret elements a line leaves open for the lines after it are read on the
-    /// line as it goes out.
+    /// A second pass over the filter's own output of ordinary text changes nothing
+    /// (0.5.13): each line is read until the rules find nothing more to redact in it,
+    /// and the secret elements a line leaves open for the lines after it are read on
+    /// the line as it goes out. On unusual input a second pass can hide more than the
+    /// first.
     pub fn redact(&self, text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         let mut in_pem = Pem::Outside;
