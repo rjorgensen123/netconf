@@ -357,6 +357,10 @@ impl Redactor {
             if backslash {
                 hide_from_escaped_quote(&mut doc, &view);
             }
+            // The password in a URL that holds a `;`, a `,` or a `'` is hidden last, so the
+            // rules, the state, the overlay and the `\"` rule read the line as they would
+            // without it (0.8.0).
+            hide_url_password(&mut doc);
             doc.render(&view, &mut out);
             if cr {
                 out.push('\r');
@@ -2056,6 +2060,56 @@ fn url_password_ranges(s: &str) -> Vec<std::ops::Range<usize>> {
         from = end.max(auth);
     }
     out
+}
+
+/// Hide in `doc`, a line as the rules, the overlay and the `\"` rule let it out, the
+/// password in a URL that holds a `;`, a `,` or a `'`, which [`url_password_ranges`] stops
+/// at (0.8.0). From every `://` on the line, also one in what was read from an earlier one,
+/// the line is read as that rule reads it, but on past those three characters, up to the
+/// first `@`. When one of them and a `:` stand in what was read, the part from after the
+/// first `:` to the `@` is hidden, and what stands before and after it stays. A reading
+/// ends at the `/` of the next `://` at the latest, so no part of the line is read twice.
+/// It only adds to what the rules hide, and a URL without one of those three characters
+/// between its `://` and its `@` is left as the rules let it out.
+fn hide_url_password(doc: &mut Doc) {
+    if !doc.text.contains("://") {
+        return;
+    }
+    let (s, b) = (doc.text.as_str(), doc.text.as_bytes());
+    let mut ranges = Vec::new();
+    for (p, _) in s.match_indices("://") {
+        let auth = p + 3;
+        // The first `:`, and whether a `;`, a `,` or a `'` was read, up to the first `@`.
+        let (mut end, mut colon, mut held) = (auth, None, false);
+        while end < b.len() {
+            if let Some(n) = marker_at(s, end) {
+                end += n;
+                continue;
+            }
+            if b[end] == b'@'
+                || is_separator(b[end])
+                || matches!(
+                    b[end],
+                    b'/' | b'"' | b'<' | b'>' | b'{' | b'}' | b'?' | b'#'
+                )
+            {
+                break;
+            }
+            if b[end] == b':' && colon.is_none() {
+                colon = Some(end);
+            }
+            held |= matches!(b[end], b';' | b',' | b'\'');
+            end += utf8_len(b[end]);
+        }
+        if held
+            && b.get(end) == Some(&b'@')
+            && let Some(colon) = colon
+            && colon + 1 < end
+        {
+            ranges.push(colon + 1..end);
+        }
+    }
+    doc.replace(&merged(ranges));
 }
 
 /// Where the first closing tag of the element `tag` (a local name) begins.

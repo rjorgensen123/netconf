@@ -311,8 +311,9 @@ community's name excepted: in the line form, and in the text form on one line, i
 statement, and what follows it on the line is hidden. A secret element in XML is read as a leaf: one
 that holds another element on the same line is hidden up to the first closing tag on the line, and
 the text after it is not. Inside a device's error, a secret the filter knows only by the name of
-its element is not hidden. A password in a URL that holds a semicolon, a comma or a single quote is
-not hidden.
+its element is not hidden. A password in a URL is not hidden when it holds an `@` together with a
+`;`, a `,` or a `'`, or a character that cannot stand unencoded in that part of a URL (a space, an
+ASCII control character, `/`, `?`, `#`, `"`, `<`, `>`, `{`, `}`).
 
 ## 9. References
 
@@ -335,3 +336,4 @@ Outside netconf:
 | 0.1 | 2026-12-15 | Added: a line is hidden from a `\"` on |
 | 0.1 | 2026-12-15 | Corrected: what a second pass through the filter changes |
 | 0.1 | 2026-12-15 | Added: the most open elements the read filter keeps |
+| 0.1 | 2026-12-15 | Narrowed a known limit: a password in a URL holding ; , or ' is hidden |

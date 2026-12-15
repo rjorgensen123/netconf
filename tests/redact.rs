@@ -1465,6 +1465,53 @@ fn the_password_in_a_url_is_redacted() {
     assert_eq!(r(no_password), no_password);
 }
 
+/// **A password in a URL that holds a `;`, a `,` or a `'` is redacted** (0.8.0): the
+/// reading of the URL stopped at them, and the password went out. The user, the host and
+/// the path stay.
+#[test]
+fn a_password_in_a_url_holding_a_semicolon_a_comma_or_a_quote_is_redacted() {
+    assert_eq!(
+        r("\"scp://backup:Se;cret@192.0.2.10/configs\";"),
+        format!("\"scp://backup:{REDACTED}@192.0.2.10/configs\";")
+    );
+    assert_eq!(
+        r("set system archival configuration archive-sites \"ftp://u:pa,ss@192.0.2.1/x\""),
+        format!(
+            "set system archival configuration archive-sites \"ftp://u:{REDACTED}@192.0.2.1/x\""
+        )
+    );
+    assert_eq!(
+        r("\"scp://backup:it's@192.0.2.10/configs\";"),
+        format!("\"scp://backup:{REDACTED}@192.0.2.10/configs\";")
+    );
+    assert_eq!(
+        r("'scp://host','ftp://u:p;w@h/x'"),
+        format!("'scp://host','ftp://u:{REDACTED}@h/x'")
+    );
+    assert_eq!(
+        r("url \"https://192.0.2.1,scp://backup:pw;1@192.0.2.10/configs\";"),
+        format!("url \"https://192.0.2.1,scp://backup:{REDACTED}@192.0.2.10/configs\";")
+    );
+}
+
+/// **A URL without a `;`, a `,` or a `'` before its `@` is redacted as before** (0.8.0):
+/// an ordinary password, and a `,` after a URL that has no user part.
+#[test]
+fn a_url_without_a_semicolon_a_comma_or_a_quote_is_redacted_as_before() {
+    assert_eq!(
+        r(
+            "set system archival configuration archive-sites \"scp://backup:pw123@192.0.2.10/configs\""
+        ),
+        format!(
+            "set system archival configuration archive-sites \"scp://backup:{REDACTED}@192.0.2.10/configs\""
+        )
+    );
+    assert_eq!(
+        r("url \"https://192.0.2.1,scp://backup:pw123@192.0.2.10/configs\";"),
+        format!("url \"https://192.0.2.1,scp://backup:{REDACTED}@192.0.2.10/configs\";")
+    );
+}
+
 /// **Only a tag as XML writes it is markup** (0.5.13). A statement name in a
 /// comment, a CDATA section, a tag that is not well formed, or text that came from
 /// `&lt;…&gt;` is a statement name like any other, and its value goes.

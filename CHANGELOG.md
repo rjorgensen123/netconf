@@ -48,6 +48,9 @@ Every notable change to this crate is recorded here. The format follows
   its square. Past the bound the line and what follows it are replaced by a marker. Under a policy
   that filters, a reply past it is refused as `Protocol`, and so is a diff, where a `<name>` written
   as it is in a text counts as an element until it is closed.
+- 2026-12-15 — A password in a URL that held a `;`, a `,` or a `'` was shown, because the filter's
+  reading of the URL stopped there. It is hidden now. What is still not hidden is said under «Known
+  limits» in `docs/API.md`.
 
 ### Changed
 

@@ -257,7 +257,9 @@ netconf gives the mechanism and reports; these are left to the caller on purpose
 - A secret XML element is read as holding text alone: one that holds another element on the same
   line is hidden up to the first closing tag on that line, and the text after that tag is not.
 - Inside a device's error, a secret the filter knows only by the name of its element is not hidden.
-- A password in a URL that holds a semicolon, a comma or a single quote is not hidden.
+- A password in a URL is not hidden when it holds an `@` together with a `;`, a `,` or a `'`, or a
+  character that cannot stand unencoded in that part of a URL (a space, an ASCII control character,
+  `/`, `?`, `#`, `"`, `<`, `>`, `{`, `}`).
 - The SSH layer needs the password as plain text for the login: netconf makes one copy and wipes it
   after use, and the SSH library keeps its own copy while it logs in, outside netconf's control.
 
@@ -284,3 +286,4 @@ Outside netconf:
 | 0.1 | 2026-12-14 | Corrected: what the events name of a connection |
 | 0.1 | 2026-12-14 | Added: the bounds on the commit history, on the hello and on the length of a line the read filter reads |
 | 0.1 | 2026-12-15 | Added: the most open elements the read filter keeps |
+| 0.1 | 2026-12-15 | Narrowed a known limit: a password in a URL holding ; , or ' is hidden |

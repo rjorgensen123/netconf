@@ -1590,7 +1590,8 @@ What is redacted:
   `$<tag>$` followed by `REDACTED`; the tag stays, so the operator can see which form it was.
 
 - **The password in a URL** anywhere — `scp://user:password@host/path`, an archive site — becomes
-  `REDACTED`; the user, the host and the path stay.
+  `REDACTED`, also one that holds a `;`, a `,` or a `'` (0.8.0); the user, the host and the path
+  stay, and the passwords it misses are under Known limits.
 - **SSH key blobs** anywhere, by their base64 key-type prefix. The prefixes are those of public
   keys, so a public key under `system login user … authentication ssh-rsa` loses its blob; the
   statement name and the comment stay.
@@ -2172,7 +2173,7 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
   A secret the filter knows only by the name of its element —
   `<rpc-error><authentication-key>…</authentication-key></rpc-error>` — is not redacted there, as it
   is in a reply; a secret it knows by its form or by a statement written as text is.
-- A password in a URL is found by reading from `://` to the `@` before the host, and that reading
-  stops at a space, an ASCII control character, `/`, `?`, `#`, `;`, `,`, `'`, `"`, `<`, `>`, `{`
-  or `}`. A password that holds one of them is not redacted.
+- A password in a URL is not redacted when it holds an `@` together with a `;`, a `,` or a `'`, or
+  a character that cannot stand unencoded in that part of a URL: a space, an ASCII control
+  character, `/`, `?`, `#`, `"`, `<`, `>`, `{` or `}`.
 

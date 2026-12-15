@@ -381,7 +381,9 @@ rather than too little.
   text that is the first word of such a line stays.
 - **SSH key blobs** — base64 that begins as an SSH public key does, whatever statement it is
   under. SSH public keys are treated as sensitive, and are redacted.
-- **the password in a URL** — `scp://user:password@host/path`. The user, the host and the path stay.
+- **the password in a URL** — `scp://user:password@host/path`, also one that holds a `;`, a `,` or
+  a `'`, and the passwords it misses are in [the known limits](API.md#known-limits). The user, the
+  host and the path stay.
 - **anything Junos marks `## SECRET-DATA`** (or `/* SECRET-DATA */`) — a safety net that catches a
   secret leaf even when the list does not know it
 - **a line longer than 256 KiB, and everything after it** — the filter does not read such a line,
