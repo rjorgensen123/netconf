@@ -58,6 +58,10 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-15 — An element that opens inside a field of a device's error was kept without being
   counted against the 1 MiB that the errors of one reply may hold, so a reply of open elements made
   the reader hold many times that. Each one counts now, and a reply past the bound is refused.
+- 2026-12-15 — The login banner and the device's stderr are cut at 4096 bytes before the secret
+  filter reads them, so a rule that needs what follows a value (a line marked `## SECRET-DATA`)
+  could miss it on the line the cut fell in. That last, cut line is hidden whole now, where the
+  text is filtered.
 
 ### Changed
 

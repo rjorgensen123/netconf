@@ -223,8 +223,9 @@ never runs it by itself and decides nothing from it.
 (RFC 4252), its error stream and the subsystem's exit status or signal (RFC 4254), and a
 disconnect message with its reason code and description (RFC 4253). The SSH library's default
 drops the banner and the disconnect message; the transport keeps them. The banner is kept up to a
-fixed amount, then cut, and the text says so, as the error stream's is. They travel with the error
-a closed channel or connection brings, with a refused subsystem, and with the close.
+fixed amount, then cut, and the text says so, as the error stream's is; where the banner is
+filtered, the line the cut falls in is hidden whole by the filter's ordinary marker. They travel
+with the error a closed channel or connection brings, with a refused subsystem, and with the close.
 
 **The error stream is often the only text that says why something is wrong with the subsystem,
 and it is treated as sensitive.** Each piece goes once to whoever it concerns: the error of a
@@ -239,7 +240,9 @@ the caller when it asks after a request that went well, or the close. The text i
   it or the session ends, since what makes a word secret may follow it on its line. Then it is
   made printable;
 - **bounded**: a fixed amount is kept in a session, enough for an explanation and too little for a
-  device that floods the stream to fill memory; the rest is dropped unread, and the text says so;
+  device that floods the stream to fill memory; the rest is dropped unread, and the text says so.
+  The line the cut falls in is hidden whole by the filter's ordinary marker, since what makes a
+  word on it secret may be in what was dropped;
 - **never logged as text**: the log says only that the device wrote, and how much;
 - **wiped**: the text the transport keeps is wiped when the transport is dropped.
 
@@ -268,3 +271,4 @@ Outside netconf:
 | Spec version | Date | What changed |
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
+| 0.1 | 2026-12-15 | The line a cap cuts is hidden |

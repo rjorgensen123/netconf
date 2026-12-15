@@ -1774,7 +1774,8 @@ It is free text from the device, and it is treated as sensitive:
 - **capped**: 4096 bytes are kept in a session. What comes after is dropped unread, and the first
   text handed over after the cut ends in `[cut: the device wrote more than 4096 bytes on stderr in
   this session, and the rest was not kept]`, once; a line the device had not ended can come after
-  it, at the end of the session;
+  it, at the end of the session. The line the cut falls in is replaced whole by `REDACTED`
+  (0.8.0), since what makes a word on it a secret may be in what was dropped;
 - **wiped** from memory when the transport is dropped.
 
 **The redaction takes what it knows the shape of** (§7). A secret the device writes there in a form
@@ -2013,7 +2014,9 @@ description, language), which russh hands to the client handler and its default 
 subsystem's `exit-status` and `exit-signal` from the channel. Of the banner, at most 4096 bytes
 are kept, the cap on stderr, the line breaks between banners counted (0.8.0): what comes after is
 dropped, and the text then ends, after a space, in `[cut: the login banner came to more than 4096
-bytes, counting the line breaks between banners, and the rest was not kept]`. After the
+bytes, counting the line breaks between banners, and the rest was not kept]`. Where the banner is
+redacted, the line the cut falls in is replaced whole by `REDACTED`, before the note (0.8.0), since
+what makes a word on it a secret may be in what was dropped. After the
 device's EOF, `recv` reads on as before it: data that comes all the same is handed on, the exit
 status and signal are kept, and the close — or a wait that runs out after the EOF — ends in the
 close outcome. What arrives after `recv`

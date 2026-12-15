@@ -1188,6 +1188,53 @@ async fn what_the_device_said_over_ssh_comes_as_sent_under_allow_secrets() {
     assert_eq!(end.ssh.disconnect, sent.disconnect);
 }
 
+/// The login banner `close()` hands over under `policy`, from a device that answers
+/// `<close-session/>` and showed `banner`.
+async fn banner_after_close(banner: &str, policy: netconf::ConfigPolicy) -> Option<String> {
+    let ok = format!("<rpc-reply xmlns=\"{}\"><ok/></rpc-reply>", rpc::BASE_1_0);
+    let t = SaysOverSsh {
+        inbound: vec![hello(false), encode(Framing::Eom, ok.as_bytes())].into(),
+        said: netconf::error::SshMessages {
+            banner: Some(banner.into()),
+            ..Default::default()
+        },
+    };
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    s.set_policy(policy);
+    let end = s.close().await.expect("the device answers the close");
+    end.ssh.banner
+}
+
+/// **The line the cap on the login banner cuts is hidden whole under a policy that
+/// filters** (0.8.0): what makes a word on it a secret may be in what was dropped.
+/// Here the cap falls between the value and the mark that makes it a secret. The
+/// lines before it and the cut note stay. Under `allow_secrets` the banner comes as
+/// it was sent, and a banner the cap did not cut is filtered as before.
+#[tokio::test]
+async fn the_line_the_cap_cuts_in_the_banner_is_hidden_whole() {
+    let note = "[cut: the login banner came to more than 4096 bytes, counting the line \
+                breaks between banners, and the rest was not kept]";
+    // 4077 bytes, so the transport keeps `foo-token "abc123";` of the line
+    // `foo-token "abc123"; ## SECRET-DATA` that follows, and then the note.
+    let before = format!("Authorized use only\n{}\n", "x".repeat(4056));
+    let sent = format!("{before}foo-token \"abc123\"; {note}");
+
+    let banner = banner_after_close(&sent, netconf::ConfigPolicy::with_default_floor())
+        .await
+        .unwrap();
+    assert!(!banner.contains("abc123"), "{banner}");
+    assert_eq!(banner, format!("{before}{} {note}", netconf::REDACTED));
+
+    let allowed = netconf::ConfigPolicy::with_default_floor().allow_secrets();
+    assert_eq!(banner_after_close(&sent, allowed).await, Some(sent));
+
+    let uncut = "Authorized use only\nmaintenance window";
+    assert_eq!(
+        banner_after_close(uncut, netconf::ConfigPolicy::with_default_floor()).await,
+        Some(uncut.to_string())
+    );
+}
+
 /// **The language tags and a signal's name the device sent over SSH pass the
 /// filter** (0.8.0), as the exit signal's message and the disconnect's description
 /// beside them do: they are the device's text too, and went out as it sent them.

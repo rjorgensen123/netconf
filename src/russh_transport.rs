@@ -22,6 +22,7 @@ use tokio::time::timeout;
 
 use crate::error::{ExitSignal, NetconfError, SshDisconnect, SshMessages, TransportError};
 use crate::framing::DEFAULT_MAX_MESSAGE;
+use crate::session::BANNER_CUT;
 use crate::transport::{
     Auth, BeforeRequest, ConnectOptions, Ending, NetconfTransport, ReplyBudget, SshPolicy, Timeouts,
 };
@@ -361,11 +362,6 @@ fn append_capped(buf: &mut String, text: &str, cap: usize) -> bool {
     end == text.len()
 }
 
-/// What the kept login banner ends in when the device sent more of it than is kept
-/// (0.8.0).
-const BANNER_CUT: &str = "[cut: the login banner came to more than 4096 bytes, counting the \
-                          line breaks between banners, and the rest was not kept]";
-
 /// Add `banner` to the login banners in `kept`, joined by a line break, keeping at
 /// most `MAX_STDERR` bytes, the cap on stderr, of the joined text, its line breaks
 /// counted (0.8.0). When more came, the text ends in `BANNER_CUT` after a space, as
@@ -403,6 +399,8 @@ fn keep_banner(kept: &mut Option<String>, banner: &str, cut: &mut bool) {
 ///
 /// - **Capped.** At most `MAX_STDERR` bytes are kept in a session. What comes after
 ///   is dropped, unread; the text handed over says so, once, and so does the log.
+///   The line the cut falls in is hidden whole (0.8.0): what makes a word on it a
+///   secret may be in what was dropped.
 /// - **Redacted, whatever the policy.** The transport has no policy to ask, so the
 ///   redaction is the one a reply passes where none is bound. The text is kept as
 ///   the device wrote it and redacted whole each time some of it is handed over:
@@ -496,7 +494,15 @@ impl Stderr {
             let first = self.kept[..self.given].matches('\n').count();
             let new = &self.kept[self.given..upto];
             let count = new.matches('\n').count() + usize::from(!new.ends_with('\n'));
-            let redacted = crate::redact::redact_secrets(&self.kept);
+            // When the cap cut the text, the line the cut falls in, from the last line
+            // break kept to the cut, is hidden whole as well (0.8.0). An empty one
+            // hides nothing.
+            let redacted = if self.cut {
+                let cut_line = self.kept.rfind('\n').map_or(0, |n| n + 1)..self.kept.len();
+                crate::redact::redact_secrets_hiding(&self.kept, &[cut_line])
+            } else {
+                crate::redact::redact_secrets(&self.kept)
+            };
             let lines: Vec<&str> = redacted.split('\n').skip(first).take(count).collect();
             text = printable(lines.join("\n").trim());
             self.given = upto;
@@ -2991,6 +2997,31 @@ mod stderr_tests {
         assert_eq!(stderr.take(false).as_deref(), Some("kept"));
         stderr.keep("y".repeat(MAX_STDERR).as_bytes(), 1);
         assert_eq!(stderr.take(false).as_deref(), Some(STDERR_CUT));
+    }
+
+    /// **The line the cap cuts is hidden whole** (0.8.0): what makes a word on it a
+    /// secret may be in what was dropped. Here the cap falls between the value and
+    /// the mark that makes it a secret. The lines before it are handed over as they
+    /// were, and a text under the cap keeps its last line.
+    #[test]
+    fn the_line_the_cap_cuts_is_hidden_whole() {
+        // 4077 bytes, so the cap falls after `foo-token "abc123";`.
+        let filler = "x".repeat(4054);
+        let before = format!("error: could not load\n{filler}\n");
+        let text = wrote(&[&format!("{before}foo-token \"abc123\"; ## SECRET-DATA\n")])
+            .take(true)
+            .unwrap();
+        assert!(!text.contains("abc123"), "{text}");
+        assert_eq!(
+            text,
+            format!("error: could not load\\n{filler}\\n{REDACTED} {STDERR_CUT}")
+        );
+
+        let text = wrote(&["error: could not load\nlast line, not ended"]).take(true);
+        assert_eq!(
+            text.as_deref(),
+            Some("error: could not load\\nlast line, not ended")
+        );
     }
 
     /// A timeout carries what the device wrote (0.7.0), and nothing else does

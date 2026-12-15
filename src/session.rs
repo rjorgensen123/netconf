@@ -1218,13 +1218,19 @@ pub(crate) fn redact_content(e: NetconfError) -> NetconfError {
     }
 }
 
+/// What the kept login banner ends in when the device sent more of it than is kept
+/// (0.8.0).
+pub(crate) const BANNER_CUT: &str = "[cut: the login banner came to more than 4096 bytes, \
+                                     counting the line breaks between banners, and the rest \
+                                     was not kept]";
+
 /// [`redact_content`] for what the device said over SSH.
 fn redact_ssh(mut ssh: SshMessages) -> SshMessages {
     use crate::redact::redact_secrets as redact;
     // `stderr` is redacted and printable where the transport put it. The language
     // tags, and the name of a signal that is not a standard one, are the device's
     // text as much as the message beside them (0.8.0).
-    ssh.banner = ssh.banner.map(|b| redact(&b));
+    ssh.banner = ssh.banner.map(|b| redact_banner(&b));
     if let Some(s) = ssh.exit_signal.as_mut() {
         s.name = redact(&s.name);
         s.message = redact(&s.message);
@@ -1235,4 +1241,18 @@ fn redact_ssh(mut ssh: SshMessages) -> SshMessages {
         d.language = redact(&d.language);
     }
     ssh
+}
+
+/// The login banner redacted (0.8.0). A banner that ends in [`BANNER_CUT`] was cut
+/// by the cap, and the line the cut falls in, from the last line break before the
+/// note to the space before it, is hidden whole as well: what makes a word on it a
+/// secret may be in what was dropped. The note stays. A banner the device itself
+/// ends in that note loses its last line too.
+fn redact_banner(banner: &str) -> String {
+    let Some(kept) = banner.strip_suffix(BANNER_CUT) else {
+        return crate::redact::redact_secrets(banner);
+    };
+    let kept = kept.strip_suffix(' ').unwrap_or(kept);
+    let cut_line = kept.rfind('\n').map_or(0, |n| n + 1)..kept.len();
+    crate::redact::redact_secrets_hiding(banner, &[cut_line])
 }
