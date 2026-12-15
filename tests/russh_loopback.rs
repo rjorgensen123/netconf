@@ -632,6 +632,22 @@ static SESSION_FAILED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// test in this file: the event has no `username`.
 static STDERR_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Every `ssh_connect_failed` event, with all its fields as text, from every test
+/// in this file: the event has no `username`, and is told apart by its `port`.
+static CONNECT_FAILED_EVENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The `ssh_connect_failed` events of the device on `port`.
+fn connect_failed_for(port: u16) -> Vec<String> {
+    let port = format!("port={port} ");
+    CONNECT_FAILED_EVENTS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e.contains(&port))
+        .cloned()
+        .collect()
+}
+
 /// Every username a device was asked to let in with a password, in order, from
 /// every test in this file.
 static LOGINS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -714,6 +730,12 @@ impl tracing::Subscriber for Capture {
         }
         if fields.event.as_deref() == Some("netconf_subsystem_stderr") {
             STDERR_EVENTS.lock().unwrap().push(fields.all.clone());
+        }
+        if fields.event.as_deref() == Some("ssh_connect_failed") {
+            CONNECT_FAILED_EVENTS
+                .lock()
+                .unwrap()
+                .push(fields.all.clone());
         }
         if let (Some("ssh_connect"), Some(username)) = (fields.event.as_deref(), &fields.username) {
             SSH_CONNECT_LEVELS
@@ -1570,6 +1592,54 @@ async fn a_device_that_never_answers_the_login_times_out_within_the_connect_budg
     );
 }
 
+/// **A login that times out logs one result after `ssh_connect`** (0.8.0):
+/// `ssh_connect_failed`, saying what timed out.
+#[tokio::test]
+async fn a_login_that_times_out_logs_one_result() {
+    let user = "never-answers-login-logged";
+    let mut opts = start(
+        Device::NeverAnswersLogin,
+        Timeouts {
+            connect: Duration::from_secs(1),
+            ..Timeouts::default()
+        },
+    )
+    .await;
+    opts.username = user.into();
+
+    let result = tokio::time::timeout(Duration::from_secs(20), RusshTransport::connect(&opts))
+        .await
+        .expect("connect outlived its budget");
+    assert!(
+        matches!(
+            result,
+            Err(NetconfError::Timeout {
+                op: "ssh-connect",
+                ..
+            })
+        ),
+        "expected an ssh-connect timeout, got {:?}",
+        result.map(|_| ()).map_err(|e| e.to_string())
+    );
+    let events = events_for(user);
+    assert!(
+        events.iter().any(|e| e == "ssh_connect"),
+        "nothing was captured: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e == "ssh_auth_failed" || e == "ssh_session_established"),
+        "{events:?}"
+    );
+    let failed = connect_failed_for(opts.port);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].contains("error=timeout: ssh-connect after 1s, while connecting "),
+        "{failed:?}"
+    );
+}
+
 /// **What the device says over SSH as the subsystem ends goes with the error**
 /// (0.5.13): its exit status and signal — sent here after its EOF, which `recv` used
 /// to return at — and the banner it showed at login. They were dropped, and the
@@ -2076,6 +2146,43 @@ async fn the_log_does_not_carry_what_the_device_wrote_on_stderr() {
             !events.iter().any(|e| e.contains(text)),
             "{text}: {events:?}"
         );
+    }
+}
+
+/// **A refused subsystem logs one result after `ssh_connect`, without what the
+/// device wrote** (0.8.0): `ssh_connect_failed` says that the device did not offer
+/// the subsystem, and the text it wrote on stderr goes with the error only.
+#[tokio::test]
+async fn a_refused_subsystem_logs_one_result_without_what_the_device_wrote() {
+    let user = "explains-the-refusal-logged";
+    let mut opts = start(Device::ExplainsTheRefusal, Timeouts::default()).await;
+    opts.username = user.into();
+
+    let text = RusshTransport::connect(&opts)
+        .await
+        .err()
+        .expect("the device refuses the subsystem")
+        .to_string();
+    assert!(text.contains("database locked"), "{text}");
+    let events = events_for(user);
+    assert!(
+        events.iter().any(|e| e == "ssh_connect"),
+        "nothing was captured: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| e == "ssh_auth_failed" || e == "ssh_session_established"),
+        "{events:?}"
+    );
+    let failed = connect_failed_for(opts.port);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert!(
+        failed[0].contains("did not offer the NETCONF subsystem"),
+        "{failed:?}"
+    );
+    for text in ["database locked", "stderr-leak", "the device said"] {
+        assert!(!failed[0].contains(text), "{text}: {failed:?}");
     }
 }
 

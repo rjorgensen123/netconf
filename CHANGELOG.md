@@ -101,6 +101,9 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-15 — **Breaking for some callers.** `lock` and `unlock` took any reply without an error for
   success. They succeed only when the reply holds `<ok/>`, as RFC 6241 has it; another reply is
   refused as `Protocol`, and the session's record of the lock follows the `<ok/>`.
+- 2026-12-15 — A connect that ended after its start event `ssh_connect`, on a time limit or because
+  the connection closed, logged no result. Every connect that starts logs one result now; on those
+  paths it is `ssh_connect_failed`, with nothing of what the device wrote in it.
 
 ## [0.8.0-rc5] — 2026-12-10
 

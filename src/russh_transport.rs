@@ -1024,6 +1024,38 @@ fn classify_connect_err(e: russh::Error, observed: Option<String>) -> NetconfErr
     }
 }
 
+/// What went wrong in `err`, in the crate's own words and with nothing the device
+/// wrote, for the `ssh_connect_failed` event of a connect that failed after the
+/// handshake or by a timeout (0.8.0).
+fn connect_failure_text(err: &NetconfError) -> String {
+    match err {
+        // What timed out, its limit and what was going on: not `partial`, not `stderr`.
+        NetconfError::Timeout {
+            op, limit, during, ..
+        } => NetconfError::timeout(op, *limit, during.as_str()).to_string(),
+        // What happened: not `partial`, not `ssh`.
+        NetconfError::Transport(TransportError::Closed { detail, .. }) => {
+            NetconfError::Transport(TransportError::Closed {
+                detail: detail.clone(),
+                partial: String::new(),
+                ssh: Box::default(),
+            })
+            .to_string()
+        }
+        // The refusal: not `stderr`, not `ssh`.
+        NetconfError::Transport(TransportError::SubsystemUnavailable { .. }) => {
+            NetconfError::Transport(TransportError::SubsystemUnavailable {
+                stderr: String::new(),
+                ssh: Box::default(),
+            })
+            .to_string()
+        }
+        // russh's text, redacted where the transport took it in.
+        NetconfError::Transport(TransportError::Io(_)) => err.to_string(),
+        _ => "the SSH connection could not be established".into(),
+    }
+}
+
 impl RusshTransport {
     /// The host key the device presented: on a connected transport, the one that was
     /// pinned and verified. The key to enrol comes from [`observe_host_key`]. `None`
@@ -1215,12 +1247,28 @@ impl RusshTransport {
             banner_cut: false,
         };
 
+        // A failure from here on that logs no result of its own: `ssh_connect_failed`,
+        // the one result after `ssh_connect`, with what went wrong in the crate's own
+        // words (0.8.0).
+        let connect_failed = |err: NetconfError| {
+            tracing::warn!(
+                event = "ssh_connect_failed",
+                host = %opts.host,
+                port = opts.port,
+                ssh_policy = policy_name,
+                error = %connect_failure_text(&err),
+                "SSH connection failed"
+            );
+            err
+        };
+
         // The TCP connection, the handshake and the host key check. From here until
         // `connect` returns `Ok`, every way out — a phase running out, a refusal, an
         // error — drops `tether`, and the device sees the connection end.
         let (mut handle, tether) =
             open_ssh(&opts.host, opts.port, config, handler, clock, progress)
-                .await?
+                .await
+                .map_err(connect_failed)?
                 // Classify: a host key pin mismatch becomes HostKey, a key exchange or
                 // algorithm failure becomes Negotiation.
                 .map_err(|e| {
@@ -1256,8 +1304,9 @@ impl RusshTransport {
             "ssh-connect",
             WHILE_CONNECTING,
         )
-        .await?
-        .map_err(|e| ended(e, said_now(&said)))?;
+        .await
+        .map_err(connect_failed)?
+        .map_err(|e| connect_failed(ended(e, said_now(&said))))?;
         if let russh::client::AuthResult::Failure {
             remaining_methods,
             partial_success,
@@ -1271,14 +1320,15 @@ impl RusshTransport {
             // else is a connection that ended, which judged no password and is not
             // `AuthRejected`.
             if remaining_methods.is_empty() && !*partial_success {
-                let end =
-                    in_connect_phase(&mut handle, clock, "ssh-connect", WHILE_CONNECTING).await?;
+                let end = in_connect_phase(&mut handle, clock, "ssh-connect", WHILE_CONNECTING)
+                    .await
+                    .map_err(connect_failed)?;
                 if !matches!(end, Err(russh::Error::NoAuthMethod)) {
-                    return Err(connection_ended(
+                    return Err(connect_failed(connection_ended(
                         &failed,
                         ENDED_DURING_LOGIN,
                         said_now(&said),
-                    ));
+                    )));
                 }
             }
             // The device's own words, not ours. See `TransportError::AuthRejected`.
@@ -1307,8 +1357,9 @@ impl RusshTransport {
             "ssh-connect",
             WHILE_CONNECTING,
         )
-        .await?
-        .map_err(|e| ended(e, said_now(&said)))?;
+        .await
+        .map_err(connect_failed)?
+        .map_err(|e| connect_failed(ended(e, said_now(&said))))?;
         // The `netconf` subsystem on the SSH session (RFC 6242). The port is SSH's own
         // and lives in `opts.port`; it does not belong here. The request is queued,
         // not answered: the device's answer is read here, and the session is
@@ -1338,8 +1389,8 @@ impl RusshTransport {
         // A device that wrote why and then never answered: the attempt ends here,
         // so all it wrote goes with the timeout (0.7.0).
         let pending = match answer {
-            Ok(answer) => answer?,
-            Err(e) => return Err(with_stderr(e, stderr.take(true))),
+            Ok(answer) => answer.map_err(connect_failed)?,
+            Err(e) => return Err(connect_failed(with_stderr(e, stderr.take(true)))),
         };
         progress.done(CheckStep::Netconf);
 
