@@ -438,6 +438,17 @@ impl<T: NetconfTransport> NetconfSession<T> {
         }
     }
 
+    /// [`redacted`](Self::redacted), with the parts `also` of the text hidden as well
+    /// where the filter runs (0.8.0): the text that stood inside a secret element in a
+    /// device's error.
+    pub(crate) fn redacted_hiding(&self, xml: String, also: &[std::ops::Range<usize>]) -> String {
+        if self.secrets_allowed() {
+            xml
+        } else {
+            crate::redact::redact_secrets_hiding(&xml, also)
+        }
+    }
+
     /// [`redacted`](Self::redacted), with whether the filter stopped at its bound on
     /// open elements (0.8.0): never when the policy lets the secrets through, and the
     /// filter does not run.
@@ -808,11 +819,13 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // Every `<rpc-error>` is reported. An error fails the call and carries the
         // rest of the reply's with it; warnings alone do not fail it, and are kept
         // for `take_warnings`. What the device wrote in them goes through the
-        // policy's filter before it is made printable.
+        // policy's filter before it is made printable, and when it filters, the text
+        // that stood inside a secret element in them is hidden beside what it hides
+        // (0.8.0).
         let filter = |text: &str| self.redacted(text.to_string());
-        let read = rpc::read_rpc_reply(&xml, &filter)
+        let read = rpc::read_rpc_reply(&xml, &filter, !self.secrets_allowed())
             .map_err(Failure::Refused)?
-            .finish(|text| self.redacted(text));
+            .finish(|text, also| self.redacted_hiding(text, also));
         let warnings = rpc::split_reply_errors(read).map_err(Failure::Other)?;
         self.warnings.extend(warnings);
         Ok(filtered.unwrap_or(xml))

@@ -1859,7 +1859,10 @@ offending configuration line in `path`, `message` and `info`, and nothing makes 
 `error-type`, `-tag`, `-severity` and `-app-tag` to fixed values; each comes with the device's
 secrets redacted unless the policy lets them through — redacted as the device wrote it, then made
 printable. `rpc::parse_rpc_reply`, with no policy bound, redacts every field,
-`other` and `rest` with `redact_secrets`. Every field is made printable:
+`other` and `rest` with `redact_secrets`. Where the errors are redacted, the text that stood inside
+an element the filter takes for a secret one — by its name, or by its name and the element it
+stands in — is hidden as well, beside what the filter hides in the text (0.8.0). Every field is
+made printable:
 a control character, or U+2028/U+2029, is written out as an escape (`\n`, `\r`, `\t`,
 `\u{XXXX}`), so the device's text stays on its line and shows what it holds.
 
@@ -2117,7 +2120,7 @@ pub const BASE_1_1: &str = "urn:ietf:params:xml:ns:netconf:base:1.1";
 pub fn client_hello(offer_1_1: bool) -> String;
 pub fn wrap_rpc(message_id: u64, inner: &str) -> String;
 pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError>; // the document must be a <hello>, and the capabilities those of its <capabilities>; a hello whose elements and capabilities hold more than 1 MiB is Protocol (§2); a Protocol error carries the document in received, redacted, and what it quotes of it redacted
-pub fn parse_rpc_reply(xml: &str) -> Result<Vec<DeviceError>, NetconfError>; // the checks in §2 but the message-id and UTF-8, which are the session's; a Protocol error carrying the reply; Ok = the warnings; the device's text in an error, and what a Protocol error quotes and carries of the reply, redacted with redact_secrets
+pub fn parse_rpc_reply(xml: &str) -> Result<Vec<DeviceError>, NetconfError>; // the checks in §2 but the message-id and UTF-8, which are the session's; a Protocol error carrying the reply; Ok = the warnings; the device's text in an error, and what a Protocol error quotes and carries of the reply, redacted with redact_secrets; in an error the text inside a secret element is hidden as well (0.8.0)
 pub fn reply_message_id(xml: &str) -> Option<u64>; // digits, no leading zero, any u64 — the session itself compares the text, never this number
 pub fn hello_session_id(xml: &str) -> Option<u64>; // read as RFC 6241's unsignedInt — digits, no leading zero, at most 4294967295
 pub fn extract_compare_diff(xml: &str) -> Result<String, NetconfError>; // no <configuration-output> = Protocol; a Protocol error carries the reply in received, redacted, and what it quotes of it redacted
@@ -2169,10 +2172,9 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
 - A secret XML element is read as a leaf. One that holds another element on the same line —
   `<authentication-key><x>a</x>b</authentication-key>` — is redacted up to the first closing tag on
   the line, and the text after it is not.
-- In a device's error, the filter reads the text of each field after it is taken out of its markup.
-  A secret the filter knows only by the name of its element —
-  `<rpc-error><authentication-key>…</authentication-key></rpc-error>` — is not redacted there, as it
-  is in a reply; a secret it knows by its form or by a statement written as text is.
+- In a device's error, a comment or a processing instruction inside a secret element —
+  `<authentication-key><!-- … --></authentication-key>` — is kept in `other` as `#comment` or `#pi`
+  and redacted as text: the element it stands in does not hide it there, as it does in a reply.
 - A password in a URL is not redacted when it holds an `@` together with a `;`, a `,` or a `'`, or
   a character that cannot stand unencoded in that part of a URL: a space, an ASCII control
   character, `/`, `?`, `#`, `"`, `<`, `>`, `{` or `}`.

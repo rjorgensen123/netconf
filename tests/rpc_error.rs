@@ -243,6 +243,64 @@ fn error_info_is_redacted_like_the_rest() {
     }
 }
 
+/// **A secret element in an error is hidden (0.8.0).** The filter reads the text taken
+/// out of the markup, so the text that stood inside an element it knows only by its
+/// name, or by its name and the element it stands in, is hidden beside what it hides.
+#[test]
+fn a_secret_element_in_an_error_is_hidden() {
+    let child = "<rpc-reply><rpc-error><error-message>load failed</error-message>\
+                 <authentication-key>hunter2</authentication-key></rpc-error></rpc-reply>";
+    match parse_rpc_reply(child) {
+        Err(NetconfError::Device(d)) => {
+            assert_eq!(d.message.as_deref(), Some("load failed"));
+            assert_eq!(
+                d.other,
+                [(
+                    "authentication-key".to_string(),
+                    netconf::REDACTED.to_string()
+                )]
+            );
+        }
+        other => panic!("child: expected a Device error, got {other:?}"),
+    }
+    let message = "<rpc-reply><rpc-error>\
+                   <error-message>bad <secret>hunter2</secret></error-message>\
+                   </rpc-error></rpc-reply>";
+    match parse_rpc_reply(message) {
+        Err(NetconfError::Device(d)) => {
+            assert_eq!(d.message, Some(format!("bad {}", netconf::REDACTED)));
+        }
+        other => panic!("message: expected a Device error, got {other:?}"),
+    }
+    let info = "<rpc-reply><rpc-error>\
+                <error-info><md5><name>1</name><key>hunter2</key></md5></error-info>\
+                </rpc-error></rpc-reply>";
+    match parse_rpc_reply(info) {
+        Err(NetconfError::Device(d)) => {
+            assert_eq!(
+                d.info,
+                Some(format!("md5/name: 1 · md5/key: {}", netconf::REDACTED))
+            );
+        }
+        other => panic!("info: expected a Device error, got {other:?}"),
+    }
+}
+
+/// An element in an error that the filter does not take for a secret one is read as
+/// before: `key` is a secret under `md5`, not under `interface` (0.8.0).
+#[test]
+fn an_ordinary_element_in_an_error_is_unchanged() {
+    let xml = "<rpc-reply><rpc-error>\
+               <error-info><interface><key>ge-0/0/0</key></interface></error-info>\
+               </rpc-error></rpc-reply>";
+    match parse_rpc_reply(xml) {
+        Err(NetconfError::Device(d)) => {
+            assert_eq!(d.info.as_deref(), Some("interface/key: ge-0/0/0"));
+        }
+        other => panic!("expected a Device error, got {other:?}"),
+    }
+}
+
 /// **Markup inside `<error-message>` must not destroy the message.**
 ///
 /// The field being read was identified only by which field it was, not by which

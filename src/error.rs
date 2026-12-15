@@ -451,8 +451,10 @@ pub struct DeviceError {
     /// printable, like the fields above; through a session the text comes with the
     /// device's secrets redacted unless the policy lets them through — redacted as
     /// the device wrote it, and made printable after. The filter reads the text
-    /// taken out of the child's markup, not the markup, so a secret that the filter
-    /// knows only by the name of its element is not hidden here.
+    /// taken out of the child's markup, not the markup; the text that stood inside
+    /// an element it takes for a secret one is hidden as well (0.8.0). A comment or a
+    /// processing instruction inside such an element is read as text, and is not
+    /// hidden for the element it stands in.
     pub other: Vec<(String, String)>,
     /// Every other `<rpc-error>` in the same reply, in the order the device sent
     /// them — further errors and warnings alike, each with its own severity (0.5.7).

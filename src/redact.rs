@@ -286,6 +286,23 @@ impl Redactor {
     /// [`redact`](Self::redact), with whether it stopped at the bound on open elements
     /// (0.8.0), so a session learns it from the one pass.
     pub(crate) fn redaction(&self, text: &str) -> Redaction {
+        self.redaction_hiding(text, &[])
+    }
+
+    /// [`redaction`](Self::redaction), with the parts `also` of `text`, in bytes of the
+    /// text as given, hidden as well (0.8.0): after the rules, the state and the other
+    /// additions have read each line, joined with what they hide ([`hide_parts`]). The
+    /// reader of a device's errors gives the text that stood inside a secret element.
+    pub(crate) fn redaction_hiding(
+        &self,
+        text: &str,
+        also: &[std::ops::Range<usize>],
+    ) -> Redaction {
+        let also = merged(also.to_vec());
+        // The first part of `also` that does not end before the line being read.
+        let mut next_part = 0;
+        // Where the line being read begins in `text`.
+        let mut line_start = 0;
         let mut out = String::with_capacity(text.len());
         let mut in_pem = Pem::Outside;
         // The names of the secret XML elements we are inside, opened on an earlier
@@ -357,14 +374,27 @@ impl Redactor {
             if backslash {
                 hide_from_escaped_quote(&mut doc, &view);
             }
-            // The password in a URL that holds a `;`, a `,` or a `'` is hidden last, so the
-            // rules, the state, the overlay and the `\"` rule read the line as they would
-            // without it (0.8.0).
+            // The password in a URL that holds a `;`, a `,` or a `'` is hidden after the `\"`
+            // rule, so the rules, the state, the overlay and the `\"` rule read the line as
+            // they would without it (0.8.0).
             hide_url_password(&mut doc);
+            // The parts the caller gives are hidden last, so the rules, the state and the
+            // other additions read the line as they would without them (0.8.0).
+            let line_end = line_start + line.len();
+            while next_part < also.len() && also[next_part].end <= line_start {
+                next_part += 1;
+            }
+            let parts: Vec<std::ops::Range<usize>> = also[next_part..]
+                .iter()
+                .take_while(|p| p.start < line_end)
+                .map(|p| p.start.max(line_start) - line_start..p.end.min(line_end) - line_start)
+                .collect();
+            hide_parts(&mut doc, &view, &parts);
             doc.render(&view, &mut out);
             if cr {
                 out.push('\r');
             }
+            line_start += raw.len() + 1;
         }
         Redaction {
             text: out,
@@ -926,6 +956,25 @@ pub fn redact_secrets(text: &str) -> String {
 /// **warn**, without logging the content, that a diff carries the device's secrets.
 pub fn contains_secrets(text: &str) -> bool {
     Redactor::default().redact(text) != text
+}
+
+/// [`redact_secrets`], with the parts `also` of `text`, in bytes of the text as given,
+/// hidden as well (0.8.0): see [`Redactor::redaction_hiding`].
+pub(crate) fn redact_secrets_hiding(text: &str, also: &[std::ops::Range<usize>]) -> String {
+    Redactor::default().redaction_hiding(text, also).text
+}
+
+/// Whether the XML element `name`, standing in the element `parent`, is a secret
+/// statement, by the rule the filter reads a secret element by (0.8.0): the names as
+/// written in their tags, each read from past its last `:`, the parent in lowercase.
+/// The reader of a device's errors asks it, since it takes the text out of the markup
+/// before the filter reads it.
+pub(crate) fn secret_element(name: &str, parent: Option<&str>) -> bool {
+    fn local(n: &str) -> &str {
+        n.rsplit(':').next().unwrap_or(n)
+    }
+    let parent = parent.map(|p| local(p).to_ascii_lowercase());
+    Redactor::default().secret_element(local(name), parent.as_deref())
 }
 
 // ---------------------------------------------------------------------------
@@ -2110,6 +2159,51 @@ fn hide_url_password(doc: &mut Doc) {
         }
     }
     doc.replace(&merged(ranges));
+}
+
+/// Hide in `doc`, a line as the rules and the other additions let it out, the `parts` of
+/// the line, in bytes of the line as written, in order and apart (0.8.0): every character
+/// the line has from a byte of them, an entity that reaches into one included, and a
+/// marker that stands between two such characters with it. It only adds to what the rules
+/// and the other additions hide, and is applied after them.
+fn hide_parts(doc: &mut Doc, view: &View<'_>, parts: &[std::ops::Range<usize>]) {
+    if parts.is_empty() {
+        return;
+    }
+    // For each byte of the view's text: where the character or entity it came from ends
+    // in the line.
+    let n = view.text.len();
+    let mut end = vec![view.raw.len(); n];
+    for v in (0..n).rev() {
+        end[v] = if view.map[v + 1] != view.map[v] || v + 1 == n {
+            view.map[v + 1]
+        } else {
+            end[v + 1]
+        };
+    }
+    let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+    // The first part that does not end before the character read, and whether the last
+    // character read was hidden, with only markers after it.
+    let (mut p, mut joined) = (0, false);
+    for (i, from) in doc.from.iter().enumerate() {
+        let Some(v) = *from else {
+            continue;
+        };
+        let (start, stop) = (view.map[v], end[v]);
+        while p < parts.len() && parts[p].end <= start {
+            p += 1;
+        }
+        if p < parts.len() && parts[p].start < stop {
+            match ranges.last_mut() {
+                Some(last) if joined => last.end = i + 1,
+                _ => ranges.push(i..i + 1),
+            }
+            joined = true;
+        } else {
+            joined = false;
+        }
+    }
+    doc.replace(&ranges);
 }
 
 /// Where the first closing tag of the element `tag` (a local name) begins.

@@ -372,10 +372,11 @@ fn hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError> {
 /// `rest`, and what a `Protocol` error quotes of the document — comes redacted with
 /// [`redact_secrets`](crate::redact::redact_secrets): no policy is bound here, and
 /// without one that lets the device's secrets through, they are redacted (0.5.13).
+/// In an error, the text that stood inside a secret element is hidden as well (0.8.0).
 /// So does the document a `Protocol` error carries (0.7.0; it went out as it came).
 pub fn parse_rpc_reply(xml: &str) -> Result<Vec<DeviceError>, NetconfError> {
-    let read = read_rpc_reply(xml, &no_policy).map_err(without_policy)?;
-    split_reply_errors(read.finish(|text| no_policy(&text)))
+    let read = read_rpc_reply(xml, &no_policy, true).map_err(without_policy)?;
+    split_reply_errors(read.finish(|text, also| crate::redact::redact_secrets_hiding(&text, also)))
 }
 
 /// Whether an `<rpc-error>` is fatal: `error`, `fatal`, or no severity at all. A
@@ -394,12 +395,30 @@ pub(crate) struct ReplyRead {
     /// The reply with every `<rpc-error>` cut out, when what is left is more than
     /// `<ok/>` and one of them is fatal — see [`DeviceError::rest`].
     pub(crate) rest: Option<String>,
+    /// For each of `errors`, in the same order: the parts of its text that stood
+    /// inside a secret element (0.8.0).
+    pub(crate) hidden: Vec<Hidden>,
+}
+
+/// The parts of an error's text that stood inside an element the filter takes for a
+/// secret one (0.8.0), in bytes of the text as it was read, for
+/// [`ReplyRead::finish`] to hide beside what the filter hides.
+#[derive(Default)]
+pub(crate) struct Hidden {
+    /// For each field, in the order of [`DeviceError`]'s: `error-type`, `-tag`,
+    /// `-severity`, `-path`, `-message`, `-app-tag` and `-info`.
+    fields: [Vec<std::ops::Range<usize>>; 7],
+    /// For the entries of `other` that have any, in order: the entry's place, and its
+    /// parts.
+    other: Vec<(usize, Vec<std::ops::Range<usize>>)>,
 }
 
 impl ReplyRead {
     /// The device's text in every error — every field and `other` — through
     /// `filter`, then made printable; and the rest of the reply through `filter`,
-    /// kept as the device wrote it.
+    /// kept as the device wrote it. `filter` is also given the parts of each text to
+    /// hide beside what it hides (0.8.0): those that stood inside a secret element,
+    /// none for the rest of the reply.
     ///
     /// In that order: the filter reads the device's text as it wrote it — its
     /// lines and its words. Made printable first, a line break is the two
@@ -408,10 +427,17 @@ impl ReplyRead {
     /// policy decides, both ways (0.5.13; `path`, `message` and `info` used to be
     /// redacted whatever the policy said, and `error-type`, `-tag`, `-severity` and
     /// `-app-tag` were made printable and never filtered).
-    pub(crate) fn finish(mut self, filter: impl Fn(String) -> String) -> Self {
-        let shown = |text: &mut String| *text = printable(&filter(std::mem::take(text)));
-        for e in &mut self.errors {
-            for field in [
+    pub(crate) fn finish(
+        mut self,
+        filter: impl Fn(String, &[std::ops::Range<usize>]) -> String,
+    ) -> Self {
+        let shown = |text: &mut String, also: &[std::ops::Range<usize>]| {
+            *text = printable(&filter(std::mem::take(text), also));
+        };
+        let none: &[std::ops::Range<usize>] = &[];
+        for (k, e) in self.errors.iter_mut().enumerate() {
+            let hidden = self.hidden.get(k);
+            for (i, field) in [
                 &mut e.error_type,
                 &mut e.tag,
                 &mut e.severity,
@@ -419,16 +445,24 @@ impl ReplyRead {
                 &mut e.message,
                 &mut e.app_tag,
                 &mut e.info,
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 if let Some(text) = field.as_mut() {
-                    shown(text);
+                    shown(text, hidden.map_or(none, |h| &h.fields[i]));
                 }
             }
-            for (_, text) in &mut e.other {
-                shown(text);
+            let mut entries = hidden.map_or(&[][..], |h| &h.other).iter().peekable();
+            for (j, (_, text)) in e.other.iter_mut().enumerate() {
+                let also = entries
+                    .next_if(|(at, _)| *at == j)
+                    .map_or(none, |(_, parts)| parts);
+                shown(text, also);
             }
         }
-        self.rest = self.rest.map(&filter);
+        self.hidden.clear();
+        self.rest = self.rest.map(|rest| filter(rest, none));
         self
     }
 }
@@ -438,7 +472,9 @@ impl ReplyRead {
 /// its `also`, and the rest of the reply in its `rest`. Otherwise `Ok` with the
 /// warnings, which are not errors and are still reported.
 pub(crate) fn split_reply_errors(read: ReplyRead) -> Result<Vec<DeviceError>, NetconfError> {
-    let ReplyRead { mut errors, rest } = read;
+    let ReplyRead {
+        mut errors, rest, ..
+    } = read;
     match errors.iter().position(is_fatal) {
         Some(i) => {
             let mut first = errors.remove(i);
@@ -464,17 +500,156 @@ struct OpenField {
     path: Vec<String>,
     /// For `Info`: the parts read so far — `name: text`, or bare text.
     parts: Vec<String>,
+    /// The local names of the elements open inside the field, outermost first: the
+    /// element each one in it stands in (0.8.0).
+    inside: Vec<String>,
+    /// The secret element whose text is hidden, while one is open (0.8.0).
+    secret: Option<SecretRun>,
+    /// The parts of the text read since the field opened, or for `Info` since the last
+    /// part was taken, that stood inside a secret element (0.8.0).
+    runs: Vec<std::ops::Range<usize>>,
+    /// For `Info`: the parts of the parts taken so far, joined with ` · `, that stood
+    /// inside a secret element, and the length of those parts joined (0.8.0).
+    hidden: Vec<std::ops::Range<usize>>,
+    joined: usize,
+}
+
+/// A secret element open in a field, whose text is hidden beside what the filter
+/// hides (0.8.0).
+struct SecretRun {
+    /// How deep in the field it stands: 0 is the element that opened the field.
+    depth: usize,
+    /// Where its text begins in the field's text being read.
+    from: usize,
+}
+
+/// `parts` with `part` added at its end: joined with the last one where the two meet.
+fn push_part(parts: &mut Vec<std::ops::Range<usize>>, part: std::ops::Range<usize>) {
+    match parts.last_mut() {
+        Some(last) if part.start <= last.end => last.end = last.end.max(part.end),
+        _ => parts.push(part),
+    }
+}
+
+/// `parts`, places in a text, as places in `text[lead..lead + len]` moved to `at`:
+/// what of each falls inside it, shifted, added to `out` (0.8.0).
+fn moved_parts(
+    parts: &[std::ops::Range<usize>],
+    lead: usize,
+    len: usize,
+    at: usize,
+    out: &mut Vec<std::ops::Range<usize>>,
+) {
+    for p in parts {
+        let (start, end) = (p.start.max(lead), p.end.min(lead + len));
+        if start < end {
+            push_part(out, at + start - lead..at + end - lead);
+        }
+    }
 }
 
 impl OpenField {
+    /// A field that the element `name` has opened (0.8.0 for what is new): with
+    /// `secret`, the element is a secret one, and the field's text is hidden.
+    fn new(field: Field, name: &[u8], path: Vec<String>, secret: bool) -> OpenField {
+        OpenField {
+            field,
+            name: name.to_vec(),
+            nested: 0,
+            path,
+            parts: Vec::new(),
+            inside: Vec::new(),
+            secret: secret.then_some(SecretRun { depth: 0, from: 0 }),
+            runs: Vec::new(),
+            hidden: Vec::new(),
+            joined: 0,
+        }
+    }
+
+    /// The element `name` has opened inside the field, as the `nested`-th: it is the
+    /// element what follows stands in, and with `hide`, when no secret element is open
+    /// already and the filter takes it for a secret one by its name and the element it
+    /// stands in, its text from `from` on is hidden (0.8.0).
+    fn open_inside(&mut self, name: &[u8], hide: bool, from: usize) {
+        let name = String::from_utf8_lossy(name).into_owned();
+        if hide && self.secret.is_none() {
+            let parent = match self.inside.last() {
+                Some(parent) => parent.clone(),
+                None => String::from_utf8_lossy(&self.name).into_owned(),
+            };
+            if crate::redact::secret_element(&name, Some(&parent)) {
+                self.secret = Some(SecretRun {
+                    depth: self.nested,
+                    from,
+                });
+            }
+        }
+        self.inside.push(name);
+    }
+
+    /// The element `depth` deep in the field has closed: when it is the secret element
+    /// open, its text in `text` is a part to hide (0.8.0).
+    fn close_inside(&mut self, depth: usize, text: &str) {
+        self.inside.pop();
+        if self.secret.as_ref().is_some_and(|run| run.depth == depth) {
+            self.take_run(text);
+            self.secret = None;
+        }
+    }
+
+    /// The text of the secret element open, read into `text` since it opened or since
+    /// the last part of `Info` was taken, as a part to hide, when it is more than
+    /// whitespace (0.8.0).
+    fn take_run(&mut self, text: &str) {
+        let Some(run) = &self.secret else {
+            return;
+        };
+        match text.get(run.from..) {
+            Some(t) if t.trim().is_empty() => {}
+            Some(_) => push_part(&mut self.runs, run.from..text.len()),
+            // Not a place in the text: all of it is hidden.
+            None => push_part(&mut self.runs, 0..text.len()),
+        }
+    }
+
+    /// The value of a field that is not `Info`, taken from `text`, with the parts of it
+    /// to hide (0.8.0).
+    fn value(&mut self, text: &str) -> (String, Vec<std::ops::Range<usize>>) {
+        self.take_run(text);
+        let value = text.trim();
+        let lead = text.len() - text.trim_start().len();
+        let mut parts = Vec::new();
+        moved_parts(&self.runs, lead, value.len(), 0, &mut parts);
+        (value.to_string(), parts)
+    }
+
+    /// Add `part` to the parts of `Info`, and say where it begins in them joined with
+    /// ` · ` (0.8.0).
+    fn push_info_part(&mut self, part: String) -> usize {
+        let at = if self.parts.is_empty() {
+            0
+        } else {
+            self.joined + " · ".len()
+        };
+        self.joined = at + part.len();
+        self.parts.push(part);
+        at
+    }
+
     /// Take the text read since the last element boundary as one part of `Info`,
     /// named by the elements it stands in. The part and its names are counted in
     /// `gathered` before it is made (0.8.0); the text was counted as it was read.
+    /// What of it stood inside a secret element is a part to hide, and what the
+    /// secret element open holds after it begins the next (0.8.0).
     fn flush_info(
         &mut self,
         text: &mut String,
         gathered: &mut Gathered<'_>,
     ) -> Result<(), NetconfError> {
+        self.take_run(text);
+        if let Some(run) = &mut self.secret {
+            run.from = 0;
+        }
         let t = text.trim();
         if !t.is_empty() {
             gathered.take(INFO_PART_COST)?;
@@ -482,12 +657,19 @@ impl OpenField {
                 // The names, a `/` between each two, and `: `.
                 gathered.take(self.names_len() + 1)?;
             }
-            self.parts.push(if self.path.is_empty() {
-                t.to_string()
+            let (part, names) = if self.path.is_empty() {
+                (t.to_string(), 0)
             } else {
-                format!("{}: {t}", self.path.join("/"))
-            });
+                let names = self.path.join("/");
+                let len = names.len() + ": ".len();
+                (format!("{names}: {t}"), len)
+            };
+            let (lead, len) = (text.len() - text.trim_start().len(), t.len());
+            let at = self.push_info_part(part);
+            let runs = std::mem::take(&mut self.runs);
+            moved_parts(&runs, lead, len, at + names, &mut self.hidden);
         }
+        self.runs.clear();
         text.clear();
         Ok(())
     }
@@ -634,7 +816,20 @@ fn outside_root(event: &Event<'_>, root_seen: bool, filter: Filter<'_>) -> Optio
 /// — further errors, and all warnings — was dropped. Until 0.5.13 so was the rest
 /// of the reply, a child of `<rpc-error>` that is not one of its fields, text
 /// outside its fields, and the element names inside `<error-info>`.
-pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead, NetconfError> {
+///
+/// `hide` is whether the errors' text is filtered after it is read, as
+/// [`ReplyRead::finish`] does under a policy that does not let the device's secrets
+/// through (0.8.0). The filter reads the text taken out of the markup, so with `hide`
+/// the reader keeps where the text of an element in a field that the filter takes for
+/// a secret one, by its name and the element it stands in, stands in the field's text,
+/// in [`ReplyRead::hidden`], and `finish` hands it to the filter to hide beside what
+/// it hides. The text itself is read as without it. A comment or a processing
+/// instruction inside such an element is kept in `other` as any is.
+pub(crate) fn read_rpc_reply(
+    xml: &str,
+    filter: Filter<'_>,
+    hide: bool,
+) -> Result<ReplyRead, NetconfError> {
     // The XML reader skips a byte order mark, and the places it gives are then three
     // bytes off the text the rest of the reply is cut from. A NETCONF message has
     // none (0.8.0).
@@ -659,6 +854,10 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
     let mut cur_field: Option<OpenField> = None;
     let mut de = DeviceError::default();
     let mut errors: Vec<DeviceError> = Vec::new();
+    // For the error being read, and for each in `errors`: the parts of its text that
+    // stood inside a secret element (0.8.0).
+    let mut hid = Hidden::default();
+    let mut hidden: Vec<Hidden> = Vec::new();
     let mut cur = String::new();
     // Text inside an `<rpc-error>` and outside every element in it.
     let mut loose = String::new();
@@ -721,6 +920,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     gathered.take(ERROR_COST)?;
                     in_error = true;
                     de = DeviceError::default();
+                    hid = Hidden::default();
                     error_start = before;
                 } else if in_error {
                     // Anything that is NOT a field element is markup nested inside
@@ -742,8 +942,12 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                             open.nested += 1;
                             open.flush_info(&mut cur, &mut gathered)?;
                             open.path.push(String::from_utf8_lossy(name).into_owned());
+                            open.open_inside(name, hide, cur.len());
                         }
-                        Some(open) => open.nested += 1,
+                        Some(open) => {
+                            open.nested += 1;
+                            open.open_inside(name, hide, cur.len());
+                        }
                         None => {
                             take_loose(&mut de, &mut loose, &mut gathered)?;
                             // A child that is not one of the known fields is kept by
@@ -755,13 +959,14 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                                 }
                                 _ => Vec::new(),
                             };
-                            cur_field = Some(OpenField {
-                                field,
-                                name: name.to_vec(),
-                                nested: 0,
-                                path,
-                                parts: Vec::new(),
-                            });
+                            // A field whose element the filter takes for a secret one
+                            // in the `<rpc-error>` has its text hidden (0.8.0).
+                            let secret = hide
+                                && crate::redact::secret_element(
+                                    &String::from_utf8_lossy(name),
+                                    Some("rpc-error"),
+                                );
+                            cur_field = Some(OpenField::new(field, name, path, secret));
                             cur.clear();
                         }
                     }
@@ -790,7 +995,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                             gathered.take(open.names_len() + name.len() + 1 + INFO_PART_COST)?;
                             let mut path = open.path.clone();
                             path.push(name);
-                            open.parts.push(format!("{}:", path.join("/")));
+                            open.push_info_part(format!("{}:", path.join("/")));
                         }
                         Some(_) => {}
                         None => {
@@ -807,14 +1012,14 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                                 }
                                 _ => String::new(),
                             };
-                            let open = OpenField {
-                                field,
-                                name: name.to_vec(),
-                                nested: 0,
-                                path: Vec::new(),
-                                parts: Vec::new(),
-                            };
-                            set_field(&mut de, &open, value, &mut gathered)?;
+                            let open = OpenField::new(field, name, Vec::new(), false);
+                            set_field(
+                                &mut de,
+                                &mut hid,
+                                &open,
+                                (value, Vec::new()),
+                                &mut gathered,
+                            )?;
                         }
                     }
                 } else {
@@ -826,6 +1031,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     if local_eq(name, b"rpc-error") {
                         gathered.take(ERROR_COST)?;
                         errors.push(DeviceError::default());
+                        hidden.push(Hidden::default());
                         cut.push((before, after));
                     } else if !local_eq(name, b"ok") && !local_eq(name, b"rpc-reply") {
                         more = true;
@@ -923,6 +1129,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                     // Every `<rpc-error>` is kept, warnings included. Which of them
                     // fail the call is `split_reply_errors`' decision.
                     errors.push(std::mem::take(&mut de));
+                    hidden.push(std::mem::take(&mut hid));
                     cut.push((error_start, after));
                 } else if in_error {
                     // Only the element that opened the field closes it. Any other
@@ -936,14 +1143,15 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                                 open.flush_info(&mut cur, &mut gathered)?;
                                 // The ` · ` between each two parts (0.8.0).
                                 gathered.take(" · ".len() * open.parts.len().saturating_sub(1))?;
-                                open.parts.join(" · ")
+                                (open.parts.join(" · "), std::mem::take(&mut open.hidden))
                             } else {
-                                cur.trim().to_string()
+                                open.value(&cur)
                             };
-                            set_field(&mut de, &open, value, &mut gathered)?;
+                            set_field(&mut de, &mut hid, &open, value, &mut gathered)?;
                             de.other.append(&mut within_field);
                         }
                     } else if let Some(open) = cur_field.as_mut() {
+                        let closing = open.nested;
                         open.nested = open.nested.saturating_sub(1);
                         if matches!(open.field, Field::Info)
                             && open.path.last().is_some_and(|n| n.as_bytes() == name)
@@ -951,6 +1159,7 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
                             open.flush_info(&mut cur, &mut gathered)?;
                             open.path.pop();
                         }
+                        open.close_inside(closing, &cur);
                     }
                 } else {
                     let had_child = outside.pop().unwrap_or(true);
@@ -974,10 +1183,18 @@ pub(crate) fn read_rpc_reply(xml: &str, filter: Filter<'_>) -> Result<ReplyRead,
     // over whole, so its rest is not cut out.
     if errors.iter().any(is_fatal) {
         let rest = more.then(|| without(xml, &cut));
-        return Ok(ReplyRead { errors, rest });
+        return Ok(ReplyRead {
+            errors,
+            rest,
+            hidden,
+        });
     }
     match root_seen {
-        Some(root) if local_eq(&root, b"rpc-reply") => Ok(ReplyRead { errors, rest: None }),
+        Some(root) if local_eq(&root, b"rpc-reply") => Ok(ReplyRead {
+            errors,
+            rest: None,
+            hidden,
+        }),
         // The root's name goes into the text, and the document with it (0.5.13).
         Some(root) => Err(NetconfError::protocol_with(
             format!(
@@ -1258,13 +1475,15 @@ fn field_of(name: &[u8]) -> Option<Field> {
     }
 }
 
-/// Put `v`, the text of the field `open` that has closed, where it belongs in `de`.
-/// An entry that goes into `other`, and its name, are counted in `gathered` (0.8.0);
-/// the text was counted as it was read.
+/// Put `v`, the text of the field `open` that has closed, where it belongs in `de`,
+/// and the parts of it to hide where they belong in `hid` (0.8.0). An entry that goes
+/// into `other`, and its name, are counted in `gathered` (0.8.0); the text was counted
+/// as it was read.
 fn set_field(
     de: &mut DeviceError,
+    hid: &mut Hidden,
     open: &OpenField,
-    v: String,
+    (v, parts): (String, Vec<std::ops::Range<usize>>),
     gathered: &mut Gathered<'_>,
 ) -> Result<(), NetconfError> {
     let f = open.field;
@@ -1274,6 +1493,9 @@ fn set_field(
     // before it makes it printable (0.5.13).
     if let Field::Other = f {
         gathered.take(OTHER_ENTRY_COST + open.name.len())?;
+        if !parts.is_empty() {
+            hid.other.push((de.other.len(), parts));
+        }
         de.other
             .push((printable(&String::from_utf8_lossy(&open.name)), v));
         return Ok(());
@@ -1285,19 +1507,20 @@ fn set_field(
     // device's text stays on its own line and shows what it holds. Every field is
     // kept as the device wrote it here; `ReplyRead::finish` filters it under the
     // session's policy and then makes it printable (0.5.13). The filter reads the
-    // text taken out of the field's markup, not the markup, so a secret that the
-    // filter knows only by the name of its element — `<authentication-key>` as a
-    // child here, or inside the message — is not hidden in an error. `error-type`,
-    // `-tag` and `-severity` are meant to be fixed values, but nothing makes the
-    // device keep to that, so they pass the filter like the rest.
-    let slot = match f {
-        Field::Type => &mut de.error_type,
-        Field::Tag => &mut de.tag,
-        Field::Severity => &mut de.severity,
-        Field::Path => &mut de.path,
-        Field::Message => &mut de.message,
-        Field::AppTag => &mut de.app_tag,
-        Field::Info => &mut de.info,
+    // text taken out of the field's markup, not the markup, so the text that stood
+    // inside a secret element — `<authentication-key>` as a child here, or inside
+    // the message — is handed to it as parts to hide beside what it hides, when the
+    // text is filtered (0.8.0). `error-type`, `-tag` and `-severity` are meant to be
+    // fixed values, but nothing makes the device keep to that, so they pass the
+    // filter like the rest.
+    let (slot, index) = match f {
+        Field::Type => (&mut de.error_type, 0),
+        Field::Tag => (&mut de.tag, 1),
+        Field::Severity => (&mut de.severity, 2),
+        Field::Path => (&mut de.path, 3),
+        Field::Message => (&mut de.message, 4),
+        Field::AppTag => (&mut de.app_tag, 5),
+        Field::Info => (&mut de.info, 6),
         Field::Other => return Ok(()),
     };
     // A field the device sent again: the first stays where it is, and this one is
@@ -1305,11 +1528,15 @@ fn set_field(
     // filters it and makes it printable (0.5.13). It used to overwrite the first.
     if slot.is_some() {
         gathered.take(OTHER_ENTRY_COST + open.name.len())?;
+        if !parts.is_empty() {
+            hid.other.push((de.other.len(), parts));
+        }
         de.other
             .push((printable(&String::from_utf8_lossy(&open.name)), v));
         return Ok(());
     }
     *slot = Some(v);
+    hid.fields[index] = parts;
     Ok(())
 }
 

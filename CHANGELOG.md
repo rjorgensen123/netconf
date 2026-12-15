@@ -51,6 +51,10 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-15 — A password in a URL that held a `;`, a `,` or a `'` was shown, because the filter's
   reading of the URL stopped there. It is hidden now. What is still not hidden is said under «Known
   limits» in `docs/API.md`.
+- 2026-12-15 — Inside a device's error, a secret known only by the name of its element
+  (`<rpc-error><authentication-key>…`) was shown. The text inside such an element is hidden now,
+  beside what the filter hides in the text. A comment or a processing instruction inside it is
+  still read as text.
 
 ### Changed
 
