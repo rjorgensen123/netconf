@@ -62,6 +62,9 @@ Every notable change to this crate is recorded here. The format follows
   filter reads them, so a rule that needs what follows a value (a line marked `## SECRET-DATA`)
   could miss it on the line the cut fell in. That last, cut line is hidden whole now, where the
   text is filtered.
+- 2026-12-15 — An error for a chunked message that breaks the framing carried the buffer with the
+  chunk headers in it, so a header that fell inside a secret kept the secret filter from seeing the
+  secret whole. It carries the content without the chunk framing now, as a message cut off does.
 
 ### Changed
 

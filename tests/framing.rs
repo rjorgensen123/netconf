@@ -306,7 +306,7 @@ fn a_chunk_size_of_more_than_ten_digits_is_refused_at_once() {
 // --- What stood there goes with the error (0.5.13) -------------------------- #
 
 /// **A framing violation names the bytes that stood where the frame was broken,
-/// and carries the buffer as the device sent it.** The text used to give only what
+/// and carries what the device sent, without the chunk framing.** The text used to give only what
 /// was expected, or the cap, and the bytes that were there instead were left
 /// behind.
 #[test]
@@ -323,7 +323,7 @@ fn a_framing_violation_carries_the_bytes_that_stood_there() {
         detail.contains("expected \\n# at chunk start, found `XY` at byte 7"),
         "{detail}"
     );
-    assert_eq!(bytes.as_deref(), Some("\n#3\nabcXY\\xFF"));
+    assert_eq!(bytes.as_deref(), Some("abcXY\\xFF"));
 
     let mut d = Decoder::new(Framing::Chunked);
     d.push(b"\n#3x");
@@ -373,6 +373,28 @@ fn a_chunked_message_past_the_cap_carries_its_content_without_the_framing() {
         received(b"\n#5\nabcde\n#5\nfghij\n#1").as_deref(),
         Some("abcdefghij\n#1")
     );
+}
+
+/// **A chunked framing violation carries the content without the chunk framing**
+/// (0.8.0): the data of the chunks before the violation, then what stands from there
+/// on as the device sent it. A chunk header inside a value puts the value's tail on a
+/// line of its own, apart from its head, and the filter reads line by line.
+#[test]
+fn a_chunked_framing_violation_carries_the_content_without_the_framing() {
+    let mut d = Decoder::new(Framing::Chunked);
+    d.push(b"\n#12\n<key>$9$qf5T\n#15\n3n6A0IcSM</key>\n#0\n");
+    let received = match d.next_message() {
+        Err(netconf::NetconfError::Protocol { detail, received }) => {
+            assert!(detail.contains("chunked: chunk-size 0"), "{detail}");
+            received.expect("the violation carries what the device sent")
+        }
+        other => panic!("expected a Protocol error, got {other:?}"),
+    };
+    assert_eq!(received, "<key>$9$qf5T3n6A0IcSM</key>\n#0\n");
+    // With the chunk header left in, the tail stood on a line of its own and was shown.
+    assert!(netconf::redact_secrets("<key>$9$qf5T\n#15\n3n6A0IcSM</key>").contains("3n6A0IcSM"));
+    let filtered = netconf::redact_secrets(&received);
+    assert!(!filtered.contains("3n6A0IcSM"), "{filtered}");
 }
 
 /// **A message may come in at most `MAX_CHUNKS` chunks** (0.7.0). The de-framer

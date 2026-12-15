@@ -39,8 +39,9 @@ pub enum NetconfError {
         /// What the device sent that the error is about (0.5.13): the reply, the
         /// hello, the bytes in the de-framer — as the device sent them, with every
         /// byte that is not part of valid UTF-8 written as `\xNN`. For a chunked
-        /// message whose buffer passes the size cap, and for data no request asked for
-        /// in chunked framing, it is the content without the chunk framing, as
+        /// message that breaks the framing or whose buffer passes the size cap, and
+        /// for data no request asked for in chunked framing, it is the content without
+        /// the chunk framing, as
         /// `partial` of a [`Timeout`](NetconfError::Timeout) is (0.8.0). Through a
         /// session it comes with the device's secrets redacted unless the policy lets
         /// them through, as a reply does. `None` when the error names nothing the

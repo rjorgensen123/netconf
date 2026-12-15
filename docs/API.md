@@ -643,14 +643,16 @@ message is the end marker alone, never a chunk of size 0.
 
 `Decoder` is **incremental** and tolerates a message — and the EOM sequence itself — being split
 across arbitrary TCP boundaries. It never panics on invalid input; a violation is `Protocol`.
-Every violation carries the buffer as it stood in `received`: a buffer past the cap,
+Every violation carries what the device sent in `received`: a buffer past the cap,
 a chunk-size that is empty, not one RFC 6242 allows, 0 or past the cap, and a chunk header that is
 not one — `\n#` missing at a chunk's start, no LF after `##` or after the chunk-size — where the
 text also names the bytes found where the frame broke and their offset: `chunked: expected \n# at
-chunk start, found `XY` at byte 7`. In end-of-message framing, a whole message longer than the
-cap is the exception: it carries that message alone, without its terminator and what follows. In
-chunked framing, a buffer past the cap is one too: it carries the message's content, as `partial`
-does (§2), not the chunk headers (0.8.0).
+chunk start, found `XY` at byte 7`. In end-of-message framing that is the buffer as it stood, and
+a whole message longer than the cap carries that message alone, without its terminator and what
+follows. In chunked framing every violation carries the message's content, as `partial` does
+(§2), not the chunk headers (0.8.0): for a broken frame, the data of the chunks before it, then
+the rest as the device sent it from the chunk header where the frame broke, or the buffer as it
+stood when no chunk came before it.
 Whitespace between chunked messages is discarded, anything else there is a violation,
 and a chunk size of 0 is refused. The chunk-size is read as RFC 6242 writes it: decimal
 digits, no leading zero, at most 4294967295 — `007` is a violation, and so is a chunk-size of
@@ -1818,8 +1820,8 @@ a session, filtered as §2 says
 they stand, whatever the policy);
 the entries of `DeviceChanged` and `DeviceError::other` are filtered as the device wrote them and
 then made printable. In chunked framing, the `partial` of a message cut off, and
-`Protocol::received` for a message past the cap or for data no request asked for, hold the content
-without the chunk framing (0.8.0). Whole messages in it are on lines of their own, and when none of
+`Protocol::received` for a framing violation, a message past the cap among them, or for data no
+request asked for, hold the content without the chunk framing (0.8.0). Whole messages in it are on lines of their own, and when none of
 the content has come, the bytes stand as they came. The error's `Display` takes it along, made printable, so the text stands on its own:
 `; the device sent: …`, `; the fresh diff: …` and `; the diff against rollback N: …`, with
 `(empty)` for an empty one, and `; the incomplete message so far: …` when it is not empty.

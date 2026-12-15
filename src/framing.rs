@@ -229,7 +229,13 @@ impl Decoder {
     }
 
     fn next_chunked(&mut self) -> Result<Option<Vec<u8>>, NetconfError> {
-        match walk_chunks(&self.buf, self.max, &mut self.chunks)? {
+        // A violation carries the message's content without the chunk framing
+        // (0.8.0), as a message cut off does, so a value a chunk header splits stands
+        // on one line for the filter. It is put in here, since `chunked_content`
+        // walks the chunks itself.
+        let walked = walk_chunks(&self.buf, self.max, &mut self.chunks)
+            .map_err(|e| e.about(&bytes_as_text(&chunked_content(&self.buf, self.max))));
+        match walked? {
             Some(consumed) => {
                 // The data is copied once, now that the whole message is here.
                 let mut msg = Vec::with_capacity(self.chunks.total);
@@ -253,7 +259,7 @@ impl Decoder {
 /// Walk the chunk headers of the message at the front of `buf`, from where the walk
 /// stopped last time. `Ok(Some(bytes_consumed))` when the end-of-chunks marker is in
 /// and `walk` holds every chunk's range; `Ok(None)` if more data is needed; `Err` on
-/// a violation.
+/// a violation, carrying nothing the device sent: the caller puts that in (0.8.0).
 ///
 /// The walk only reads headers — it jumps over each chunk's data — and it never
 /// reads a header twice unless the header was cut off by the end of the buffer. So
@@ -326,7 +332,7 @@ fn walk_chunks(
             // it is refused before its LF has come (0.8.0): an unfinished header is
             // read again on every read, and its digits were held to no length.
             if i - start > MAX_CHUNK_SIZE_DIGITS {
-                return Err(size_not_allowed(&buf[start..i], buf));
+                return Err(size_not_allowed(&buf[start..i]));
             }
         }
         if i >= buf.len() {
@@ -336,12 +342,8 @@ fn walk_chunks(
         if buf[i] != b'\n' {
             return Err(unexpected(buf, i, 1, "LF after chunk-size"));
         }
-        // From here on the buffer as it stood goes with every violation (0.5.13).
         if i == start {
-            return Err(NetconfError::protocol_with(
-                "chunked: empty chunk-size",
-                bytes_as_text(buf),
-            ));
+            return Err(NetconfError::protocol("chunked: empty chunk-size"));
         }
         // The digits are ASCII, so this cannot fail.
         let digits = std::str::from_utf8(&buf[start..i]).unwrap_or("");
@@ -349,31 +351,23 @@ fn walk_chunks(
         // and no more than 4294967295. `parse` used to read `007` as 7; a device
         // writing that is not writing the standard, and is refused — as the same
         // reader refuses it everywhere a number from the device is read.
-        let size =
-            strict_u32(digits).ok_or_else(|| size_not_allowed(&buf[start..i], buf))? as usize;
+        let size = strict_u32(digits).ok_or_else(|| size_not_allowed(&buf[start..i]))? as usize;
         if size == 0 {
-            return Err(NetconfError::protocol_with(
-                "chunked: chunk-size 0",
-                bytes_as_text(buf),
-            ));
+            return Err(NetconfError::protocol("chunked: chunk-size 0"));
         }
         // Refuse an absurd chunk length — digit-valid though it may be — BEFORE using
         // it in arithmetic: otherwise `i + size` can wrap and the slice panics, or
         // the message grows without limit.
         if size > max || walk.total.saturating_add(size) > max {
-            return Err(NetconfError::protocol_with(
-                format!("chunked: chunk size {size} exceeds the maximum ({max} B)"),
-                bytes_as_text(buf),
-            ));
+            return Err(NetconfError::protocol(format!(
+                "chunked: chunk size {size} exceeds the maximum ({max} B)"
+            )));
         }
         if walk.ranges.len() >= MAX_CHUNKS {
-            return Err(NetconfError::protocol_with(
-                format!(
-                    "chunked: the message is in more than {MAX_CHUNKS} chunks, the most one \
-                     message may come in"
-                ),
-                bytes_as_text(buf),
-            ));
+            return Err(NetconfError::protocol(format!(
+                "chunked: the message is in more than {MAX_CHUNKS} chunks, the most one \
+                 message may come in"
+            )));
         }
         i += 1; // consume the LF
 
@@ -404,11 +398,12 @@ fn walk_chunks(
 /// When that leaves nothing, `buf` is returned as it stands: it then holds no
 /// content, and an error still says that something had come.
 ///
-/// It is what an error carries of a message cut off, or of data no request asked
-/// for. A chunk header is a line of its own wherever the device split the message,
-/// and the filter reads line by line. With the headers in it, a value split by a
-/// chunk boundary would lose only its head. Messages joined with nothing between
-/// them would put the last line of one and the first of the next on one line.
+/// It is what an error carries of a message cut off, of a message that breaks the
+/// chunk framing, or of data no request asked for. A chunk header is a line of its
+/// own wherever the device split the message, and the filter reads line by line.
+/// With the headers in it, a value split by a chunk boundary would lose only its
+/// head. Messages joined with nothing between them would put the last line of one
+/// and the first of the next on one line.
 fn chunked_content(buf: &[u8], max: usize) -> Vec<u8> {
     let mut content = Vec::with_capacity(buf.len());
     let mut from = 0;
@@ -446,32 +441,25 @@ fn chunked_content(buf: &[u8], max: usize) -> Vec<u8> {
 /// The most digits a chunk-size RFC 6242 allows has: 4294967295 is ten (0.8.0).
 const MAX_CHUNK_SIZE_DIGITS: usize = 10;
 
-/// The refusal of a chunk-size RFC 6242 does not allow: `digits` as they stand, and
-/// the buffer as it stood.
-fn size_not_allowed(digits: &[u8], buf: &[u8]) -> NetconfError {
-    NetconfError::protocol_with(
-        format!(
-            "chunked: chunk-size `{}` is not one RFC 6242 allows — decimal digits, no \
-             leading zero, at most 4294967295",
-            bytes_as_text(digits)
-        ),
-        bytes_as_text(buf),
-    )
+/// The refusal of a chunk-size RFC 6242 does not allow: `digits` as they stand. What
+/// the device sent is put in by the caller of the walk (0.8.0).
+fn size_not_allowed(digits: &[u8]) -> NetconfError {
+    NetconfError::protocol(format!(
+        "chunked: chunk-size `{}` is not one RFC 6242 allows — decimal digits, no \
+         leading zero, at most 4294967295",
+        bytes_as_text(digits)
+    ))
 }
 
 /// A chunked framing violation at `at`: `expected` should have stood there, and the
-/// `len` bytes that did are named in the text (0.5.13). The whole buffer goes with
-/// the error, as the device sent it — the chunks before the violation and what came
-/// after it.
+/// `len` bytes that did are named in the text (0.5.13). What the device sent is put
+/// in by the caller of the walk (0.8.0).
 fn unexpected(buf: &[u8], at: usize, len: usize, expected: &str) -> NetconfError {
     let found = &buf[at..buf.len().min(at + len)];
-    NetconfError::protocol_with(
-        format!(
-            "chunked: expected {expected}, found `{}` at byte {at}",
-            printable(&bytes_as_text(found))
-        ),
-        bytes_as_text(buf),
-    )
+    NetconfError::protocol(format!(
+        "chunked: expected {expected}, found `{}` at byte {at}",
+        printable(&bytes_as_text(found))
+    ))
 }
 
 /// Find the first occurrence of `needle` in `hay`.
