@@ -407,6 +407,13 @@ rather than too little.
   line begins inside a secret element, a PEM block whose body is redacted or a public key block in
   RFC 4716 form, the ordinary marker stands, as for a line past the length bound. A session whose
   policy redacts refuses a reply and a diff the filter stopped in.
+- **the line whose output would take the filtered text past 128 MiB, and everything after it** —
+  inside a secret element or block every line becomes a marker, so the filter stops where its
+  output would pass 134217728 bytes, and that line and the rest of the text become one marker,
+  `[SENSITIVE: the filtered text passed 134217728 B, the most netconf's filter gives out; this line
+  and what follows are hidden — allow_secrets() on the policy shows them]`, or the ordinary marker
+  where the line begins inside something secret, as for the other two bounds; a session whose
+  policy redacts refuses a reply and a diff the filter stopped in.
 
 The text is read as XML writes it: an entity is read as the character it stands for, so
 `&#x24;9&#x24;` is a `$9$`, and so is one written with leading zeros; a statement name that is a

@@ -87,8 +87,8 @@ enum Unanswered {
 /// which.
 enum Failure {
     /// The reply is not text, has a line longer than the filter reads, has more
-    /// elements open at once than the filter keeps track of, or is not a readable
-    /// `<rpc-reply>`.
+    /// elements open at once than the filter keeps track of, would give more filtered
+    /// text than the filter gives out, or is not a readable `<rpc-reply>`.
     Refused(NetconfError),
     /// Every other failure, and the device's `<rpc-error>`.
     Other(NetconfError),
@@ -450,14 +450,15 @@ impl<T: NetconfTransport> NetconfSession<T> {
     }
 
     /// [`redacted`](Self::redacted), with whether the filter stopped at its bound on
-    /// open elements and whether a public key block in RFC 4716 form is open at the end
-    /// (0.8.0): neither when the policy lets the secrets through, and the filter does not
-    /// run.
+    /// open elements, whether it stopped at its bound on the filtered text and whether a
+    /// public key block in RFC 4716 form is open at the end (0.8.0): none of them when the
+    /// policy lets the secrets through, and the filter does not run.
     pub(crate) fn redaction(&self, text: &str) -> crate::redact::Redaction {
         if self.secrets_allowed() {
             crate::redact::Redaction {
                 text: text.to_string(),
                 too_many_open: false,
+                too_large: false,
                 rfc4716_open: false,
             }
         } else {
@@ -466,8 +467,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
     }
 
     /// A diff as the policy lets it out (0.8.0), filtered once. One with more elements
-    /// open at once than the filter keeps track of is refused as `Protocol`, carrying
-    /// the diff as the filter lets it out: a change past that line could not be seen.
+    /// open at once than the filter keeps track of, or whose filtered text would pass the
+    /// most the filter gives out, is refused as `Protocol`, carrying the diff as the filter
+    /// lets it out: a change past that line could not be seen.
     pub(crate) fn shown_diff(&self, diff: &str) -> Result<String, NetconfError> {
         let shown = self.redaction(diff);
         if shown.too_many_open {
@@ -477,6 +479,16 @@ impl<T: NetconfTransport> NetconfSession<T> {
                      secret filter keeps track of: a <name> written as it is in a text counts \
                      as one until it is closed — the diff is refused",
                     crate::redact::MAX_OPEN_ELEMENTS
+                ),
+                shown.text,
+            ));
+        }
+        if shown.too_large {
+            return Err(NetconfError::protocol_with(
+                format!(
+                    "compare: the filtered diff passed {} B, the most the secret filter gives \
+                     out — the diff is refused",
+                    crate::redact::MAX_FILTERED
                 ),
                 shown.text,
             ));
@@ -533,7 +545,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// as its own. Junos leaves `message-id` out of some replies, so nothing would
     /// tell. A reply that came whole and was refused for what it holds — not text, a
     /// line longer than the filter reads, more elements open at once than the filter
-    /// keeps track of, not a readable `<rpc-reply>` — leaves what the request did on
+    /// keeps track of, more filtered text than the filter gives out, not a readable
+    /// `<rpc-reply>` — leaves what the request did on
     /// the device unknown (0.8.0). Either way the request is recorded as unanswered,
     /// and every request after it is refused before anything is sent. An
     /// `<rpc-error>` is the device's answer, and leaves the session as it was.
@@ -746,9 +759,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
         }
 
         // A reply that leaves filtered is filtered here, once (0.8.0): one with more
-        // elements open at once than the filter keeps track of is refused as one with a
-        // line past the bound is, with the reply as the filter lets it out, which hides
-        // the line that passes the bound and what follows it.
+        // elements open at once than the filter keeps track of, or whose filtered text
+        // would pass the most the filter gives out, is refused as one with a line past the
+        // bound is, with the reply as the filter lets it out, which hides the line that
+        // passes the bound and what follows it.
         let filtered = match form {
             ReplyForm::Filtered => {
                 let shown = self.redaction(&xml);
@@ -758,6 +772,16 @@ impl<T: NetconfTransport> NetconfSession<T> {
                             "rpc-reply: the reply has more than {} elements open at once, the \
                              most the secret filter keeps track of — the reply is refused",
                             crate::redact::MAX_OPEN_ELEMENTS
+                        ),
+                        shown.text,
+                    )));
+                }
+                if shown.too_large {
+                    return Err(Failure::Refused(NetconfError::protocol_with(
+                        format!(
+                            "rpc-reply: the filtered reply passed {} B, the most the secret \
+                             filter gives out — the reply is refused",
+                            crate::redact::MAX_FILTERED
                         ),
                         shown.text,
                     )));

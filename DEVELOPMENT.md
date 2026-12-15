@@ -125,7 +125,9 @@ filter meets such a line, it and everything after it are one marker), a reply or
 than `MAX_OPEN_ELEMENTS` (1024) elements open at once, the most the read filter keeps track of,
 when the policy filters (a `<name>` written as it is counts as one, also in text and inside quotes,
 until it is closed; wherever else, the line that passes the bound and everything after it are one
-marker), a commit comment over
+marker), a reply or a diff whose filtered text would pass `MAX_FILTERED` (128 MiB), where the read
+filter stops, when the policy filters (wherever else, the line whose output would pass the bound
+and everything after it are one marker), a commit comment over
 `MAX_COMMIT_COMMENT` characters, a confirm timeout outside 1 to 65535 minutes, port 0, and
 `Timeouts` with a ceiling outside one to ten minutes. Capped, and the text says so: the device's
 stderr at 4096 bytes a session, the login banner at 4096 bytes, and what it sends after the close
@@ -133,7 +135,8 @@ at `DEFAULT_MAX_MESSAGE`. Among inputs with no length limit: the host and the
 username (checked for being empty and for control characters, the host for whitespace too), a set
 payload, a filter, a command and the raw `rpc` request. Guards, for the message size, the chunk
 count, the chunk size, the errors of one reply, the commit history of one reply, the hello, the
-line the read filter reads, the elements open it keeps track of and the commit comment:
+line the read filter reads, the elements open it keeps track of, the filtered text it gives out
+and the commit comment:
 `chunked_over_max_gives_protocol`, `eom_without_terminator_over_max_gives_protocol` and
 `a_whole_eom_message_over_max_gives_protocol` in `tests/framing.rs`, which fail when a decoder
 lets a chunk or a message past the cap it was given through (they set a small cap; the 64 MiB
@@ -177,7 +180,14 @@ a second pass changes it;
 `as_many_open_elements_as_the_filter_keeps_and_a_line_after_them_pass_unchanged` there, which fails
 when 1024 elements open and a line after them are not read as before;
 `lines_closing_an_element_deep_among_many_open_ones_are_read_in_linear_time` there, which fails when
-one element, 10 000 inside it and 10 000 lines that close the first take five seconds or more; and
+one element, 10 000 inside it and 10 000 lines that close the first take five seconds or more;
+`filtered_text_of_exactly_the_bound_is_unchanged`,
+`the_line_past_the_filtered_bound_and_what_follows_it_are_one_marker`,
+`the_line_past_the_filtered_bound_inside_something_secret_is_the_ordinary_marker` and
+`a_second_pass_over_the_filtered_bound_changes_nothing` in `src/redact.rs`, which fail when
+filtered text of exactly the bound is not given out as before, the line whose output passes it and
+what follows it are not one marker, that marker is not the ordinary one inside something secret,
+or a second pass changes it (they set a small bound; the 128 MiB value has no guard); and
 `a_commit_comment_is_at_most_512_characters` in
 `tests/junos.rs`, which fails when a comment over the limit is not refused, or is sent.
 

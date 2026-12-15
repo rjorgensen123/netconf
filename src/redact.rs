@@ -13,8 +13,9 @@
 //! ## The design choice: conservative, but structure-preserving
 //!
 //! Redaction replaces the **value**, never the structure, as long as no line is longer
-//! than the filter reads, no more elements are open at once than it keeps track of (see
-//! [`Redactor::redact`]) and no line holds a `\"`: from one on, the line is hidden up to
+//! than the filter reads, no more elements are open at once than it keeps track of, the
+//! filtered text stays within the most it gives out (see [`Redactor::redact`]) and no line
+//! holds a `\"`: from one on, the line is hidden up to
 //! the closing tags that end it. The path, the statement
 //! name, the `;`, `{`, `}` and `]`, the `[edit ...]` banners and the Junos annotation
 //! `## SECRET-DATA` all remain, so an operator can still read WHAT is changing —
@@ -106,13 +107,32 @@ fn past_the_open_bound() -> String {
     )
 }
 
+/// Where the filter stops, in bytes of filtered text for one text (0.8.0): the line that
+/// takes its output past this, and what follows, become one marker. Inside a secret
+/// element or block every line becomes a marker, so what it gives out can be many times
+/// what it reads.
+pub(crate) const MAX_FILTERED: usize = 128 * 1024 * 1024;
+
+/// What the line whose output would take the filtered text past [`MAX_FILTERED`], and
+/// everything after it in the text, are replaced with outside a secret element, a secret
+/// PEM block and a public key block in RFC 4716 form (0.8.0).
+fn past_the_filtered_bound() -> String {
+    format!(
+        "[SENSITIVE: the filtered text passed {MAX_FILTERED} B, the most netconf's filter \
+         gives out; this line and what follows are hidden — allow_secrets() on the policy \
+         shows them]"
+    )
+}
+
 /// A text as the filter lets it out, whether the filter stopped at the line that takes the
-/// elements open past [`MAX_OPEN_ELEMENTS`], and whether a public key block in RFC 4716 form
-/// is open where the filter stopped reading, so that every line from it on is hidden
-/// (0.8.0).
+/// elements open past [`MAX_OPEN_ELEMENTS`], whether it stopped at the line whose output
+/// would take the filtered text past its bound ([`MAX_FILTERED`] from every caller but a
+/// test), and whether a public key block in RFC 4716 form is open where the filter stopped
+/// reading, so that every line from it on is hidden (0.8.0).
 pub(crate) struct Redaction {
     pub(crate) text: String,
     pub(crate) too_many_open: bool,
+    pub(crate) too_large: bool,
     pub(crate) rfc4716_open: bool,
 }
 
@@ -253,8 +273,9 @@ pub struct Redactor {}
 impl Redactor {
     /// Redact secrets out of configuration, diff or command text.
     /// The line structure — the number of lines, the indentation, the line endings —
-    /// is preserved exactly, as long as no line is longer than the filter reads and no
-    /// more elements are open at once than it keeps track of.
+    /// is preserved exactly, as long as no line is longer than the filter reads, no
+    /// more elements are open at once than it keeps track of, and the filtered text stays
+    /// within the most it gives out.
     ///
     /// A line longer than 256 KiB (262144 bytes) is not read (0.8.0): it and
     /// everything after it in the text are replaced by one marker that gives its length
@@ -273,6 +294,12 @@ impl Redactor {
     /// element, a secret PEM block or a public key block in RFC 4716 form, as for a line
     /// past the length bound.
     ///
+    /// The filter stops at 128 MiB (134217728 bytes) of filtered text (0.8.0): the line
+    /// whose output would take the filtered text past that, and everything after it, are
+    /// replaced by one marker that says so, or by [`REDACTED`] where the line begins inside
+    /// a secret element, a secret PEM block or a public key block in RFC 4716 form, as for
+    /// the other two bounds.
+    ///
     /// Each line is read with its XML entities as the characters they stand for
     /// (0.5.13), so `&#x24;9&#x24;` is a `$9$` and `authentication-&#107;ey` a
     /// statement name; what is not redacted goes out as it came in, entities and
@@ -288,20 +315,23 @@ impl Redactor {
         self.redaction(text).text
     }
 
-    /// [`redact`](Self::redact), with whether it stopped at the bound on open elements
-    /// (0.8.0), so a session learns it from the one pass.
+    /// [`redact`](Self::redact), with whether it stopped at the bound on open elements or
+    /// at the bound on the filtered text (0.8.0), so a session learns it from the one pass.
     pub(crate) fn redaction(&self, text: &str) -> Redaction {
-        self.redaction_hiding(text, &[])
+        self.redaction_hiding(text, &[], MAX_FILTERED)
     }
 
     /// [`redaction`](Self::redaction), with the parts `also` of `text`, in bytes of the
     /// text as given, hidden as well (0.8.0): after the rules, the state and the other
     /// additions have read each line, joined with what they hide ([`hide_parts`]). The
     /// reader of a device's errors gives the text that stood inside a secret element.
+    /// `max_filtered` is the most filtered text it gives out, [`MAX_FILTERED`] from every
+    /// caller but a test (0.8.0).
     pub(crate) fn redaction_hiding(
         &self,
         text: &str,
         also: &[std::ops::Range<usize>],
+        max_filtered: usize,
     ) -> Redaction {
         let also = merged(also.to_vec());
         // The first part of `also` that does not end before the line being read.
@@ -358,11 +388,15 @@ impl Redactor {
             };
             let view = View::of(line);
             // Whether the line begins inside a secret element, a secret PEM block or a public
-            // key block in RFC 4716 form, for the marker of the bound on open elements (0.8.0).
+            // key block in RFC 4716 form, for the marker of the bound on open elements and of
+            // the bound on the filtered text (0.8.0).
             let in_secret = !in_secret_xml.is_empty()
                 || !overlay.open.is_empty()
                 || in_pem == Pem::Secret
                 || rfc4716.open;
+            // Whether the line begins inside a public key block in RFC 4716 form, for a stop
+            // at the bound on the filtered text (0.8.0).
+            let rfc4716_at_start = rfc4716.open;
             let mut misread = Vec::new();
             let mut doc =
                 self.redact_line(&view, &mut in_pem, &mut in_secret_xml, &path, &mut misread);
@@ -377,6 +411,7 @@ impl Redactor {
                 return Redaction {
                     text: out,
                     too_many_open: true,
+                    too_large: false,
                     rfc4716_open: rfc4716.open,
                 };
             }
@@ -408,15 +443,34 @@ impl Redactor {
                 .map(|p| p.start.max(line_start) - line_start..p.end.min(line_end) - line_start)
                 .collect();
             hide_parts(&mut doc, &view, &parts);
+            let before = out.len();
             doc.render(&view, &mut out);
             if cr {
                 out.push('\r');
+            }
+            // The line whose output takes the filtered text past the bound, and the rest of
+            // the text, are one marker in place of that output (0.8.0), chosen as for the
+            // other two bounds.
+            if out.len() > max_filtered {
+                out.truncate(before);
+                if in_secret {
+                    out.push_str(REDACTED);
+                } else {
+                    out.push_str(&past_the_filtered_bound());
+                }
+                return Redaction {
+                    text: out,
+                    too_many_open: false,
+                    too_large: true,
+                    rfc4716_open: rfc4716_at_start,
+                };
             }
             line_start += raw.len() + 1;
         }
         Redaction {
             text: out,
             too_many_open: false,
+            too_large: false,
             rfc4716_open: rfc4716.open,
         }
     }
@@ -980,7 +1034,9 @@ pub fn contains_secrets(text: &str) -> bool {
 /// [`redact_secrets`], with the parts `also` of `text`, in bytes of the text as given,
 /// hidden as well (0.8.0): see [`Redactor::redaction_hiding`].
 pub(crate) fn redact_secrets_hiding(text: &str, also: &[std::ops::Range<usize>]) -> String {
-    Redactor::default().redaction_hiding(text, also).text
+    Redactor::default()
+        .redaction_hiding(text, also, MAX_FILTERED)
+        .text
 }
 
 /// Whether the XML element `name`, standing in the element `parent`, is a secret
@@ -2835,5 +2891,90 @@ fn utf8_len(first: u8) -> usize {
         0xc0..=0xdf => 2,
         0xe0..=0xef => 3,
         _ => 4,
+    }
+}
+
+#[cfg(test)]
+mod filtered_bound_tests {
+    //! The most filtered text the filter gives out (0.8.0), with a small bound in place of
+    //! `MAX_FILTERED` — see `Redactor::redaction_hiding`.
+    use super::{REDACTED, Redaction, Redactor};
+
+    /// What the filter gives for the line whose output takes the filtered text past the
+    /// bound, and all that follows it, outside anything secret.
+    const PAST_THE_FILTERED_BOUND: &str = "[SENSITIVE: the filtered text passed 134217728 B, \
+         the most netconf's filter gives out; this line and what follows are hidden — \
+         allow_secrets() on the policy shows them]";
+
+    /// `text` through the filter, which gives out at most `max` bytes.
+    fn filtered(text: &str, max: usize) -> Redaction {
+        Redactor::default().redaction_hiding(text, &[], max)
+    }
+
+    /// **Filtered text of exactly the bound goes out as it does without the bound** (0.8.0).
+    #[test]
+    fn filtered_text_of_exactly_the_bound_is_unchanged() {
+        let input =
+            "set system host-name r1\nset system radius-server 192.0.2.1 secret \"hunter2\"";
+        let out = Redactor::default().redact(input);
+        let at = filtered(input, out.len());
+        assert_eq!(at.text, out);
+        assert!(!at.too_large);
+    }
+
+    /// **The line whose output takes the filtered text past the bound, and everything after
+    /// it, are one marker** (0.8.0): what stands before it goes out as it does alone, and a
+    /// secret after it goes with it.
+    #[test]
+    fn the_line_past_the_filtered_bound_and_what_follows_it_are_one_marker() {
+        let first = "set system host-name r1";
+        let second = "set system location building b1";
+        let input =
+            format!("{first}\n{second}\nset system radius-server 192.0.2.1 secret \"hunter2\"");
+        let out = filtered(&input, first.len() + 1 + second.len() - 1);
+        assert_eq!(out.text, format!("{first}\n{PAST_THE_FILTERED_BOUND}"));
+        assert!(out.too_large && !out.too_many_open);
+    }
+
+    /// **Where that line begins inside something secret, the marker is the ordinary one**
+    /// (0.8.0), as for the other two bounds: in a secret element left open, a private-key
+    /// block and a public key block in RFC 4716 form. After an ordinary line it is the
+    /// marker that names the bound.
+    #[test]
+    fn the_line_past_the_filtered_bound_inside_something_secret_is_the_ordinary_marker() {
+        for (before, hidden) in [
+            ("<secret>", REDACTED),
+            ("-----BEGIN RSA PRIVATE KEY-----", REDACTED),
+            ("---- BEGIN SSH2 PUBLIC KEY ----", REDACTED),
+            ("set system host-name r1", PAST_THE_FILTERED_BOUND),
+        ] {
+            let out = filtered(
+                &format!("{before}\nx\nset system host-name r2"),
+                before.len(),
+            );
+            assert_eq!(out.text, format!("{before}\n{hidden}"), "after {before:?}");
+            assert!(out.too_large, "after {before:?}");
+        }
+    }
+
+    /// **A second pass with the same bound changes nothing** (0.8.0): the marker that names
+    /// the bound, where it fits within the bound and where it does not, and the ordinary
+    /// marker.
+    #[test]
+    fn a_second_pass_over_the_filtered_bound_changes_nothing() {
+        let first = "set system host-name r1";
+        let lines = format!(
+            "{first}\nset system location building {}\nset system host-name r2",
+            "b".repeat(300)
+        );
+        for (input, max) in [
+            (lines.as_str(), first.len() + 200),
+            (lines.as_str(), first.len()),
+            ("<secret>\nx\nx", "<secret>".len()),
+        ] {
+            let once = filtered(input, max);
+            assert!(once.too_large, "{input:.40}");
+            assert_eq!(filtered(&once.text, max).text, once.text, "{input:.40}");
+        }
     }
 }

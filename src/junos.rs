@@ -809,7 +809,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// more, and hides the line that passes that and what follows it, so a change there
     /// could not be seen. A `<name>` written as it is counts as one, also in text and
     /// inside quotes, until it is closed. The error carries the diff as the filter lets
-    /// it out.
+    /// it out. A diff whose filtered text would pass 128 MiB (134217728 bytes), the most
+    /// the filter gives out, is refused the same way (0.8.0).
     pub async fn compare(&mut self) -> Result<String, NetconfError> {
         let raw = self.compare_raw().await?;
         self.shown_diff(&raw)

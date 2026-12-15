@@ -490,6 +490,10 @@ message-id="N">` (N counts from 1 per session) and returns the raw reply. What i
   load reads, the answer to `<close-session/>` — are not filtered whole, and the diff is held to
   the bound by `compare()` (§4). Under a policy that lets the secrets through, the filter does not
   run and the reply is read as any is;
+- filtered text past 128 MiB, 134217728 bytes, when the policy does not let the secrets through
+  (0.8.0): the read filter stops where its output would pass that (§7), and the reply is refused
+  where one past the bound on open elements is, in the same way: `rpc-reply: the filtered reply
+  passed 134217728 B, the most the secret filter gives out — the reply is refused`;
 - XML that does not parse, or is incomplete at the end, or uses an entity other than the five
   predefined ones and character references — anywhere in the reply's text; attribute values are
   not read, so an attribute written against XML's rules makes the reply fail on the
@@ -919,7 +923,10 @@ the most the secret filter keeps track of: a <name> written as it is in a text c
 it is closed — the diff is refused`, and `received` is the diff as the filter lets it out. The
 reply itself was read, so the session goes on. `prepare_change` refuses such a diff the same way,
 and so does `confirm_commit` for a change `prepare_change` built; for a change built with
-`from_diff` it is drift (§5).
+`from_diff` it is drift (§5). A diff whose filtered text would pass 128 MiB, 134217728 bytes, where
+the filter stops (§7), is refused in the same way and in the same places (0.8.0), with the text
+`compare: the filtered diff passed 134217728 B, the most the secret filter gives out — the diff is
+refused`.
 
 **The read gate.** The filter must be well-formed XML whose elements all close inside it
 — no declaration, doctype or processing instruction, no `]]>]]>` — or the read is refused as
@@ -1044,8 +1051,8 @@ checks a `rename` or `copy` target there, after the lock, on a read of the candi
 candidate stays loaded and locked until phase 2 or `abort_change`. The device's answers to the
 lock and the load are in `PreparedChange::replies`, as `("lock", reply)` and
 `("load-configuration", reply)`; empty for a change built with `from_diff`. If the load or the
-compare fails — a diff with more elements open at once than the filter keeps track of (§4) is
-such a failure (0.8.0) — the candidate is discarded and unlocked before the error is returned; if that
+compare fails — a diff with more elements open at once than the filter keeps track of, or with
+more filtered text than it gives out (§4), is such a failure (0.8.0) — the candidate is discarded and unlocked before the error is returned; if that
 cleanup fails too, the error is `CleanupFailed`, carrying the failure and each cleanup step that
 failed. A request that got no answer is the exception, as in phase 2: no cleanup goes out.
 
@@ -1065,19 +1072,21 @@ private field for this comparison alone, so a change inside a value the policy r
 too. A change built with `from_diff`, from a diff the consumer stored at approval, has no
 raw text and is compared with the fresh diff filtered under the session's policy. Under a policy
 that lets secrets through, the stored diff matches when it equals the fresh diff as it is, or the
-fresh diff filtered, the latter only when the fresh diff has no line the filter does not read and no
-more elements open at once than it keeps track of, and does not end inside a public key block in
-RFC 4716 form (§7) (0.8.0); for a stored `redacted_diff()` a
+fresh diff filtered, the latter only when the fresh diff has no line the filter does not read, no
+more elements open at once than it keeps track of and no more filtered text than it gives out, and
+does not end inside a public key block in RFC 4716 form (§7) (0.8.0); for a stored `redacted_diff()` a
 change inside a redacted value is then not seen. Under a policy that filters, `diff` is
 the text to store: `redacted_diff()` is that text filtered a second time, which on unusual input
 hides more (§7) and then ends as drift too. Under a policy that filters, a fresh diff
 with a line the filter does not read, or with more elements open at once than it keeps track of,
+or with more filtered text than it gives out,
 or that ends inside a public key block in RFC 4716 form, whose lines after its BEGIN line are all
 hidden (§7), is drift for such a change, whatever the texts are (0.8.0). If anything changed in
 between, the consumer gets `NetconfError::Drift { fresh }`,
 carrying the fresh diff as the policy lets it through — redacted as `diff` is. For a change
 `prepare_change` built, a fresh diff that changed and has more elements open at once than the
-filter keeps track of is refused as `compare()` refuses it (§4), in place of the drift (0.8.0).
+filter keeps track of, or more filtered text than it gives out, is refused as `compare()` refuses
+it (§4), in place of the drift (0.8.0).
 That is the drift guard. A failure in phase 2 before the commit goes in — drift, a refusal from
 the device — discards the candidate and unlocks before the error is returned, so the device is not
 left locked with an unreviewed candidate. A request that got no answer — a timeout, a broken
@@ -1494,8 +1503,9 @@ pub fn contains_secrets(text: &str) -> bool; // would redact_secrets change it? 
 ```
 
 `redact` preserves the **line structure exactly** — line count, indentation, line breaks,
-CRLF — as long as no line is longer than it reads and no more elements are open at once than it
-keeps track of (below). A redacted diff therefore still reads
+CRLF — as long as no line is longer than it reads, no more elements are open at once than it
+keeps track of and the filtered text stays within the most it gives out (below). A redacted diff
+therefore still reads
 as a diff. On ordinary text it is **idempotent**: a second
 pass over its own output changes nothing. Each line is read until the rules find nothing more to
 redact in it, and the secret elements a line leaves open are read on the line as it goes out. On
@@ -1533,6 +1543,15 @@ the marker, and `contains_secrets` is
 `true` for such a text. This holds wherever the filter runs. A session whose policy filters
 refuses a reply (§2) and a diff (§4, §5) the filter stopped in; the hello is not refused for it,
 and `hello()` under such a policy hands it over with the marker in its place.
+
+**The filter stops at 128 MiB of filtered text**, 134217728 bytes (0.8.0): inside a secret
+element or block every line becomes a marker, so the filtered text can be many times the text
+read. The line whose output would take the filtered text past that, and everything after it, are
+replaced by one marker, `[SENSITIVE: the filtered text passed 134217728 B, the most netconf's
+filter gives out; this line and what follows are hidden — allow_secrets() on the policy shows
+them]`, or by `REDACTED` where that line begins inside something secret, as for the other two
+bounds; a session whose policy filters refuses a reply (§2) and a diff (§4, §5) the filter stopped
+in.
 
 
 **How a line is read**. Each line is read with its XML entities as the characters they

@@ -291,6 +291,12 @@ past the length bound; below the bound nothing changes. A session whose policy h
 refuses a reply and a diff in which the filter stopped there, so this bound is not reached in
 silence either, and for a change built from a stored diff such a fresh diff is drift.
 
+**The filter stops where its output would pass 128 MiB**: inside a secret block every line becomes
+a marker, so the filtered text can be many times the text read. The line whose output would take
+the filtered text past the bound and everything after it are one marker, chosen as for the other
+two bounds, and a session whose policy hides secrets refuses a reply and a diff in which the
+filter stopped there; for a change built from a stored diff such a fresh diff is drift.
+
 **Only a deliberate choice lets secrets through**: the secrets grant on the ordinary or the
 read-only policy, or the open policy; an error then carries the secrets its answer would. The policy
 that permits nothing hides them even with the grant, and so does a session with no policy. **Some
@@ -345,3 +351,4 @@ Outside netconf:
 | 0.1 | 2026-12-15 | A secret element inside a device's error is hidden |
 | 0.1 | 2026-12-15 | The floor applies at every nesting level |
 | 0.1 | 2026-12-15 | A public key block in RFC 4716 form is hidden whole |
+| 0.1 | 2026-12-15 | Added: the most filtered text the read filter gives out |

@@ -128,7 +128,8 @@ Each promise is given with the condition it holds under, and the document that e
 - **A device cannot make netconf hold an unbounded amount of data or wait without limit:** a
   message, the number of chunks it comes in, what the errors and the commit history of one reply
   hold, what its hello holds, the length of a line the read filter reads, the number of elements
-  open at once the read filter keeps track of, the error-stream text,
+  open at once the read filter keeps track of, the filtered text the read filter gives out, the
+  error-stream text,
   the login banner and data after the close each have a fixed upper bound, every single wait has
   its limit, and nothing is sent or read past the session's deadline. Time is kept by netconf's
   own SSH transport (SPEC-answers, SPEC-transport).
@@ -289,3 +290,4 @@ Outside netconf:
 | 0.1 | 2026-12-15 | Added: the most open elements the read filter keeps |
 | 0.1 | 2026-12-15 | Narrowed a known limit: a password in a URL holding ; , or ' is hidden |
 | 0.1 | 2026-12-15 | A secret element inside a device's error is hidden |
+| 0.1 | 2026-12-15 | Added: the most filtered text the read filter gives out |

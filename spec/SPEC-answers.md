@@ -183,7 +183,10 @@ is, also in text and inside quotes, until it is closed. The bound
 on chunks exists because what the de-framer keeps to track the chunks would otherwise grow past the
 bound on the message itself, the bound on a line because the filter holds many times a line
 while it reads it, and the bound on open elements because a line that closes one deep among them
-searches them.
+searches them. The read filter also stops at 128 MiB of filtered text, because inside a secret
+block every line becomes a marker: the line whose output would pass the bound and
+everything after it are hidden, and a reply or a diff in which the filter stopped there is refused
+when the policy hides secrets.
 
 **A reply larger than the bound on a message cannot be read.** NETCONF has no streaming of a single
 reply, so a large configuration is read in parts, subtree by subtree, and the caller has to be
@@ -242,3 +245,4 @@ Outside netconf:
 | 0.1 | 2026-12-06 | First version |
 | 0.1 | 2026-12-14 | Added: the bounds on the commit history, on the hello and on the length of a line the read filter reads |
 | 0.1 | 2026-12-15 | Added: the most open elements the read filter keeps |
+| 0.1 | 2026-12-15 | Added: the most filtered text the read filter gives out |

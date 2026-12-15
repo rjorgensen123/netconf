@@ -496,7 +496,9 @@ statement names — as long as no line is longer than the filter reads, 256 KiB 
 what follows it are hidden behind one marker), no more than 1024 elements are open at once (a
 `<name>` written as it is counts as one, also in text and inside quotes, until it is closed; the
 line that passes that and what follows it are hidden behind one marker, and the session refuses
-such a reply or diff), and none holds a `\"` (such a line is hidden from the `\` on). A redacted
+such a reply or diff), the filtered text stays within 128 MiB (the line whose output would pass
+that and what follows it are hidden behind one marker, and the session refuses such a reply or
+diff), and none holds a `\"` (such a line is hidden from the `\` on). A redacted
 diff is still readable as a diff.
 
 To read the secrets themselves, say so in the policy. `all_free` redacts nothing but what the

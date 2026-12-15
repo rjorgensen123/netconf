@@ -73,6 +73,10 @@ Every notable change to this crate is recorded here. The format follows
   line that began with a key prefix was hidden. The whole block between its two marker lines is
   hidden now, to the end of the text when it has no END line; for a change built with `from_diff`,
   a fresh diff that ends inside such a block is drift.
+- 2026-12-15 — **Breaking for some callers.** Nothing bounded the size of the filtered text: inside a
+  secret element or a key block every line becomes a marker, so a reply could give out about 37
+  times its own size. The filter stops at 128 MiB of filtered text and replaces the rest by a
+  marker. Under a policy that filters, a reply or a diff past it is refused as `Protocol`.
 
 ### Changed
 
