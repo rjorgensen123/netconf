@@ -1178,6 +1178,34 @@ async fn a_fresh_diff_past_the_filters_bound_on_open_elements_is_drift() {
     assert!(!sent.contains("<commit-configuration"), "{sent:.300}");
 }
 
+/// **A fresh diff that ends inside a public key block in RFC 4716 form is drift** (0.8.0),
+/// for a change built from a stored diff. Filtered, every line after a BEGIN line with no
+/// END line is hidden, so a fresh diff that differs only after it reads as the same diff.
+#[tokio::test]
+async fn a_fresh_diff_past_a_begin_line_with_no_end_line_is_drift() {
+    let head = "[edit system login user x authentication]\n\
+                +   ssh-rsa \"---- BEGIN SSH2 PUBLIC KEY ----";
+    let stored = netconf::redact_secrets(&format!("{head}\n+exampleKeyLineApproved"));
+    let fresh_body = format!("{head}\n+exampleKeyLineChanged");
+    let (mut s, log) = session(vec![
+        ok_reply(),              // lock
+        diff_reply(&fresh_body), // compare (confirm)
+        ok_reply(),              // discard
+        ok_reply(),              // unlock
+    ])
+    .await;
+    s.lock().await.unwrap();
+    match after_cleanup(
+        s.confirm_commit(&netconf::PreparedChange::from_diff(stored.clone()), "job")
+            .await,
+    ) {
+        Err(NetconfError::Drift { fresh }) => assert!(fresh == stored, "{fresh:.300}"),
+        other => panic!("expected Drift, got {:.300}", format!("{other:?}")),
+    }
+    let sent = sent_str(&log);
+    assert!(!sent.contains("<commit-configuration"), "{sent:.300}");
+}
+
 /// **`confirm_commit` gives back the device's answer to the commit** (0.5.13), as
 /// `commit` does: Junos answers with `<commit-results>`, naming each routing engine
 /// that committed. It returned `()`, and the reply was dropped.

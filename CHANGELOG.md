@@ -69,6 +69,10 @@ Every notable change to this crate is recorded here. The format follows
   tenant, so `delete logical-systems LS1 tenants T1 system` passed it. It applies at every nesting
   level now. A word that is a prefix of `logical-systems` or `tenants` is read as that level, as
   the floor reads it at the top.
+- 2026-12-15 — Of a public SSH key block in RFC 4716 form (`---- BEGIN SSH2 PUBLIC KEY ----`) only a
+  line that began with a key prefix was hidden. The whole block between its two marker lines is
+  hidden now, to the end of the text when it has no END line; for a change built with `from_diff`,
+  a fresh diff that ends inside such a block is drift.
 
 ### Changed
 

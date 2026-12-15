@@ -381,7 +381,10 @@ rather than too little.
   Junos marks `SECRET-DATA` the safety net below redacts from the line's second word on, so PEM
   text that is the first word of such a line stays.
 - **SSH key blobs** — base64 that begins as an SSH public key does, whatever statement it is
-  under. SSH public keys are treated as sensitive, and are redacted.
+  under. SSH public keys are treated as sensitive, and are redacted. A public key block in
+  RFC 4716 form is hidden whole: every line between its `---- BEGIN SSH2 PUBLIC KEY ----` and
+  `---- END SSH2 PUBLIC KEY ----` lines goes, header lines included, as a line of a key's PEM
+  block does, and to the end of the text when it has no END line; the two marker lines stay.
 - **the password in a URL** — `scp://user:password@host/path`, also one that holds a `;`, a `,` or
   a `'`, and the passwords it misses are in [the known limits](API.md#known-limits). The user, the
   host and the path stay.
@@ -391,19 +394,19 @@ rather than too little.
   and cannot know what it opened or closed for the lines after it, so the line and the rest of the
   text become one marker that gives the line's length: `[SENSITIVE: a line of N B is over the
   262144 B netconf's filter reads in one line; it and what follows are hidden — allow_secrets() on
-  the policy shows them]`; inside a secret element, or a PEM block whose body is redacted — a key,
-  or a block whose label the filter does not know — the ordinary marker stands, as for any line
-  there. The line count is then not kept, and a session whose policy redacts refuses a reply that
-  holds such a line.
+  the policy shows them]`; inside a secret element, a PEM block whose body is redacted — a key,
+  or a block whose label the filter does not know — or a public key block in RFC 4716 form, the
+  ordinary marker stands, as for any line there. The line count is then not kept, and a session
+  whose policy redacts refuses a reply that holds such a line.
 - **the line that takes the elements open past 1024, and everything after it** — the filter keeps
   track of at most 1024 elements open at once. A `<name>` written as it is counts as one, also in
   text and inside quotes, until it is closed, so a diff with 1025 lines `description "<cust-N>";`
   passes it. The line that takes the number past 1024 and the rest of the text become one marker:
   `[SENSITIVE: more than 1024 elements are open at once, the most netconf's filter keeps track of;
   this line and what follows are hidden — allow_secrets() on the policy shows them]`; where that
-  line begins inside a secret element, or a PEM block whose body is redacted, the ordinary marker
-  stands, as for a line past the length bound. A session whose policy redacts refuses a reply and
-  a diff the filter stopped in.
+  line begins inside a secret element, a PEM block whose body is redacted or a public key block in
+  RFC 4716 form, the ordinary marker stands, as for a line past the length bound. A session whose
+  policy redacts refuses a reply and a diff the filter stopped in.
 
 The text is read as XML writes it: an entity is read as the character it stands for, so
 `&#x24;9&#x24;` is a `$9$`, and so is one written with leading zeros; a statement name that is a

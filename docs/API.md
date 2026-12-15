@@ -1066,13 +1066,15 @@ too. A change built with `from_diff`, from a diff the consumer stored at approva
 raw text and is compared with the fresh diff filtered under the session's policy. Under a policy
 that lets secrets through, the stored diff matches when it equals the fresh diff as it is, or the
 fresh diff filtered, the latter only when the fresh diff has no line the filter does not read and no
-more elements open at once than it keeps track of (§7) (0.8.0); for a stored `redacted_diff()` a
+more elements open at once than it keeps track of, and does not end inside a public key block in
+RFC 4716 form (§7) (0.8.0); for a stored `redacted_diff()` a
 change inside a redacted value is then not seen. Under a policy that filters, `diff` is
 the text to store: `redacted_diff()` is that text filtered a second time, which on unusual input
 hides more (§7) and then ends as drift too. Under a policy that filters, a fresh diff
-with a line the filter does not read, or with more elements open at once than it keeps track of
-(§7), is drift for such a change, whatever the texts are (0.8.0). If anything changed in between,
-the consumer gets `NetconfError::Drift { fresh }`,
+with a line the filter does not read, or with more elements open at once than it keeps track of,
+or that ends inside a public key block in RFC 4716 form, whose lines after its BEGIN line are all
+hidden (§7), is drift for such a change, whatever the texts are (0.8.0). If anything changed in
+between, the consumer gets `NetconfError::Drift { fresh }`,
 carrying the fresh diff as the policy lets it through — redacted as `diff` is. For a change
 `prepare_change` built, a fresh diff that changed and has more elements open at once than the
 filter keeps track of is refused as `compare()` refuses it (§4), in place of the drift (0.8.0).
@@ -1504,10 +1506,10 @@ line in memory while it reads it. That line and everything after it in the text 
 one marker, `[SENSITIVE: a line of N B is over the 262144 B netconf's filter reads in one line; it
 and what follows are hidden — allow_secrets() on the policy shows them]`, where `N` is the length
 of the line in bytes; a line is what stands between two line breaks (`\n`). Inside a secret
-element left open or a PEM block whose body is redacted, the marker is `REDACTED`, as for any
-line there, so a second pass leaves it. What stands before the line goes out as it would without
-it. The filter carries what it reads from one line to the next — the secret elements left open,
-the elements open, a PEM block — and cannot know what an unread line opened or closed, so hiding
+element left open, a PEM block whose body is redacted or a public key block in RFC 4716 form, the
+marker is `REDACTED`, as for any line there, so a second pass leaves it. What stands before the
+line goes out as it would without it. The filter carries what it reads from one line to the next
+— the secret elements left open, the elements open, a PEM block — and cannot know what an unread line opened or closed, so hiding
 only the line could hide less than the filter does; the rest of the text goes with it. This holds
 wherever the filter runs, and `contains_secrets` is `true` for such a text. A session whose
 policy filters refuses a reply that holds such a line (§2); the hello is not refused for one, and
@@ -1524,9 +1526,10 @@ count. The count is taken at each tag, so a line that opens 1025 elements and cl
 passes it. The line that takes the number past 1024, and everything after it in the text, are replaced
 by one marker, `[SENSITIVE: more than 1024 elements are open at once, the most netconf's filter
 keeps track of; this line and what follows are hidden — allow_secrets() on the policy shows
-them]`; where that line begins inside a secret element left open or a PEM block whose body is
-redacted, the marker is `REDACTED`, as for a line past the length bound. What stands before the
-line goes out as it would without it, a second pass leaves the marker, and `contains_secrets` is
+them]`; where that line begins inside a secret element left open, a PEM block whose body is
+redacted or a public key block in RFC 4716 form, the marker is `REDACTED`, as for a line past the
+length bound. What stands before the line goes out as it would without it, a second pass leaves
+the marker, and `contains_secrets` is
 `true` for such a text. This holds wherever the filter runs. A session whose policy filters
 refuses a reply (§2) and a diff (§4, §5) the filter stopped in; the hello is not refused for it,
 and `hello()` under such a policy hands it over with the marker in its place.
@@ -1610,7 +1613,10 @@ What is redacted:
   stay, and the passwords it misses are under Known limits.
 - **SSH key blobs** anywhere, by their base64 key-type prefix. The prefixes are those of public
   keys, so a public key under `system login user … authentication ssh-rsa` loses its blob; the
-  statement name and the comment stay.
+  statement name and the comment stay. A public key block in RFC 4716 form is hidden whole:
+  every line between its `---- BEGIN SSH2 PUBLIC KEY ----` and `---- END SSH2 PUBLIC KEY ----`
+  lines goes, header lines included, as a line of a key's PEM block does, and to the end of the
+  text when it has no END line; the two marker lines stay.
 - **PEM blocks**, on one line or across lines; the `BEGIN`/`END` markers stay. **The private key
   is the secret, and a certificate is not:** the body of a block labelled `CERTIFICATE`, `X509
   CERTIFICATE` or `TRUSTED CERTIFICATE` is left as it is, and the body of every other block is

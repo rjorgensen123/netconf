@@ -302,24 +302,29 @@ impl<T: NetconfTransport> NetconfSession<T> {
             // The fresh diff is filtered once, to be compared and to go with a drift
             // (0.8.0). A line the filter does not read, and the line that takes the
             // elements open past the filter's bound, end both filtered diffs in a marker
-            // that says nothing of what it hides, so a change in it or after it would
-            // compare equal: under a policy that filters, such a fresh diff is drift,
+            // that says nothing of what it hides, and a public key block in RFC 4716 form
+            // with no END line hides every line to the end, so a change in it or after it
+            // would compare equal: under a policy that filters, such a fresh diff is drift,
             // whatever the texts are (0.8.0).
             None => {
                 let shown = self.redaction(&fresh);
                 let same = (self.secrets_allowed()
                     || (crate::redact::line_past_the_bound(&fresh).is_none()
-                        && !shown.too_many_open))
+                        && !shown.too_many_open
+                        && !shown.rfc4716_open))
                     && shown.text == approved.diff;
                 // Under a policy that lets secrets through, the stored diff also matches
                 // the fresh diff filtered, as a stored `redacted_diff()` reads, under the
-                // same two bounds on the filter (0.8.0).
+                // same two bounds on the filter and with no such block open at its end
+                // (0.8.0).
                 let same = same
                     || (self.secrets_allowed()
                         && crate::redact::line_past_the_bound(&fresh).is_none()
                         && {
                             let filtered = crate::redact::Redactor::default().redaction(&fresh);
-                            !filtered.too_many_open && filtered.text == approved.diff
+                            !filtered.too_many_open
+                                && !filtered.rfc4716_open
+                                && filtered.text == approved.diff
                         });
                 (!same).then_some(Ok(shown.text))
             }

@@ -71,8 +71,8 @@ pub const REDACTED: &str =
 pub(crate) const MAX_FILTER_LINE: usize = 256 * 1024;
 
 /// What a line longer than [`MAX_FILTER_LINE`], and everything after it in the text, are
-/// replaced with outside a secret element and a secret PEM block (0.8.0); `n` is the
-/// length of the line in bytes.
+/// replaced with outside a secret element, a secret PEM block and a public key block in
+/// RFC 4716 form (0.8.0); `n` is the length of the line in bytes.
 fn past_the_bound(n: usize) -> String {
     format!(
         "[SENSITIVE: a line of {n} B is over the {MAX_FILTER_LINE} B netconf's filter reads \
@@ -96,8 +96,8 @@ pub(crate) fn line_past_the_bound(text: &str) -> Option<usize> {
 pub(crate) const MAX_OPEN_ELEMENTS: usize = 1024;
 
 /// What the line that takes the elements open past [`MAX_OPEN_ELEMENTS`], and everything
-/// after it in the text, are replaced with outside a secret element and a secret PEM block
-/// (0.8.0).
+/// after it in the text, are replaced with outside a secret element, a secret PEM block and
+/// a public key block in RFC 4716 form (0.8.0).
 fn past_the_open_bound() -> String {
     format!(
         "[SENSITIVE: more than {MAX_OPEN_ELEMENTS} elements are open at once, the most \
@@ -106,11 +106,14 @@ fn past_the_open_bound() -> String {
     )
 }
 
-/// A text as the filter lets it out, and whether the filter stopped at the line that takes
-/// the elements open past [`MAX_OPEN_ELEMENTS`] (0.8.0).
+/// A text as the filter lets it out, whether the filter stopped at the line that takes the
+/// elements open past [`MAX_OPEN_ELEMENTS`], and whether a public key block in RFC 4716 form
+/// is open where the filter stopped reading, so that every line from it on is hidden
+/// (0.8.0).
 pub(crate) struct Redaction {
     pub(crate) text: String,
     pub(crate) too_many_open: bool,
+    pub(crate) rfc4716_open: bool,
 }
 
 /// A statement that carries a secret, as Junos writes it (0.5.13). `docs/Filter.md`
@@ -256,8 +259,9 @@ impl Redactor {
     /// A line longer than 256 KiB (262144 bytes) is not read (0.8.0): it and
     /// everything after it in the text are replaced by one marker that gives its length
     /// in bytes, and what stands before it goes out as it would without it. Inside a
-    /// secret element left open or a PEM block whose body is redacted, the marker is
-    /// [`REDACTED`], as for any line there, so a second pass leaves it. The filter
+    /// secret element left open, a PEM block whose body is redacted or a public key block
+    /// in RFC 4716 form, the marker is [`REDACTED`], as for any line there, so a second
+    /// pass leaves it. The filter
     /// carries what it reads from one line to the next — the secret elements left open,
     /// the elements open, a PEM block — and cannot know what an unread line opened or
     /// closed, so the lines after it are hidden with it.
@@ -266,7 +270,8 @@ impl Redactor {
     /// it is counts as one, also in text and inside quotes, until it is closed. The line
     /// that takes the number past that, and everything after it, are replaced by one
     /// marker that says so, or by [`REDACTED`] where the line begins inside a secret
-    /// element or a secret PEM block, as for a line past the length bound.
+    /// element, a secret PEM block or a public key block in RFC 4716 form, as for a line
+    /// past the length bound.
     ///
     /// Each line is read with its XML entities as the characters they stand for
     /// (0.5.13), so `&#x24;9&#x24;` is a `$9$` and `authentication-&#107;ey` a
@@ -319,6 +324,8 @@ impl Redactor {
         // The secret elements open whose start tag the element rules take for
         // self-closing (0.8.0).
         let mut overlay = Overlay::default();
+        // Whether the line begins inside a public key block in RFC 4716 form (0.8.0).
+        let mut rfc4716 = Rfc4716Block::default();
         // Whether a line can hold a `\`, written or from a character reference: a text
         // with neither has no line to search for a `\"` (0.8.0).
         let backslash = text.contains('\\') || text.contains("&#");
@@ -329,11 +336,15 @@ impl Redactor {
             }
             first = false;
             // A line past the bound is not read (0.8.0), and nothing is built for it:
-            // it and the rest of the text are one marker. Inside a secret element or a
-            // secret PEM block it is the marker a line there is replaced by, which a
-            // second pass leaves as it is there too.
+            // it and the rest of the text are one marker. Inside a secret element, a
+            // secret PEM block or a public key block in RFC 4716 form it is the marker a
+            // line there is replaced by, which a second pass leaves as it is there too.
             if raw.len() > MAX_FILTER_LINE {
-                if in_secret_xml.is_empty() && overlay.open.is_empty() && in_pem != Pem::Secret {
+                if in_secret_xml.is_empty()
+                    && overlay.open.is_empty()
+                    && in_pem != Pem::Secret
+                    && !rfc4716.open
+                {
                     out.push_str(&past_the_bound(raw.len()));
                 } else {
                     out.push_str(REDACTED);
@@ -346,10 +357,12 @@ impl Redactor {
                 None => (raw, false),
             };
             let view = View::of(line);
-            // Whether the line begins inside a secret element or a secret PEM block, for
-            // the marker of the bound on open elements (0.8.0).
-            let in_secret =
-                !in_secret_xml.is_empty() || !overlay.open.is_empty() || in_pem == Pem::Secret;
+            // Whether the line begins inside a secret element, a secret PEM block or a public
+            // key block in RFC 4716 form, for the marker of the bound on open elements (0.8.0).
+            let in_secret = !in_secret_xml.is_empty()
+                || !overlay.open.is_empty()
+                || in_pem == Pem::Secret
+                || rfc4716.open;
             let mut misread = Vec::new();
             let mut doc =
                 self.redact_line(&view, &mut in_pem, &mut in_secret_xml, &path, &mut misread);
@@ -364,6 +377,7 @@ impl Redactor {
                 return Redaction {
                     text: out,
                     too_many_open: true,
+                    rfc4716_open: rfc4716.open,
                 };
             }
             // What the overlay hides is hidden after the rules and the state have read
@@ -378,6 +392,10 @@ impl Redactor {
             // rule, so the rules, the state, the overlay and the `\"` rule read the line as
             // they would without it (0.8.0).
             hide_url_password(&mut doc);
+            // A line inside a public key block in RFC 4716 form is hidden after the URL rule,
+            // so the rules, the state and the other additions read the line as they would
+            // without it (0.8.0).
+            rfc4716.hide(&mut doc, &view.text);
             // The parts the caller gives are hidden last, so the rules, the state and the
             // other additions read the line as they would without them (0.8.0).
             let line_end = line_start + line.len();
@@ -399,6 +417,7 @@ impl Redactor {
         Redaction {
             text: out,
             too_many_open: false,
+            rfc4716_open: rfc4716.open,
         }
     }
 
@@ -1982,6 +2001,55 @@ fn is_pem_markup(c: char) -> bool {
 /// What a plain PEM label is made of: `RSA PRIVATE KEY`, `CERTIFICATE`.
 fn is_pem_label_char(c: char) -> bool {
     c.is_ascii_uppercase() || c.is_whitespace() || c == '"'
+}
+
+/// The marker that begins a public key block in RFC 4716 form, as RFC 4716 writes it (0.8.0).
+const RFC4716_BEGIN: &str = "---- BEGIN SSH2 PUBLIC KEY ----";
+
+/// The marker that ends a public key block in RFC 4716 form, as RFC 4716 writes it (0.8.0).
+const RFC4716_END: &str = "---- END SSH2 PUBLIC KEY ----";
+
+/// A public key block in RFC 4716 form (0.8.0): a line that holds [`RFC4716_BEGIN`], header
+/// lines and base64 lines, and a line that holds [`RFC4716_END`]. Every line between the two
+/// marker lines is hidden as a line inside a secret PEM block is ([`push_pem_body`]), and to
+/// the end of the text when no END line comes; the marker lines stay. It is hidden after the
+/// rules and the state have read the line, so it adds to what they hide and changes nothing
+/// they read.
+#[derive(Default)]
+struct Rfc4716Block {
+    /// Whether the line begins inside such a block.
+    open: bool,
+}
+
+impl Rfc4716Block {
+    /// Hide in `doc`, a line as the rules and the other additions let it out, the whole line
+    /// but the indentation, diff marker or quote in front of it, when the line begins inside
+    /// a block and holds no END marker. The markers are read in `text`, the line as it came
+    /// with its entities decoded, so a rule that takes a marker with a value neither ends nor
+    /// hides the block; a block opened on the line goes on to the next.
+    fn hide(&mut self, doc: &mut Doc, text: &str) {
+        let inside = self.open;
+        let mut marker = false;
+        let mut pos = 0;
+        loop {
+            let find = if self.open {
+                RFC4716_END
+            } else {
+                RFC4716_BEGIN
+            };
+            let Some(at) = text[pos..].find(find) else {
+                break;
+            };
+            pos += at + find.len();
+            self.open = !self.open;
+            marker = true;
+        }
+        if inside && !marker {
+            let mut ranges = Vec::new();
+            push_pem_body(&mut ranges, &doc.text, 0, doc.text.len());
+            doc.replace(&ranges);
+        }
+    }
 }
 
 /// The Junos hash and obfuscation literals (`$9$...`, `$8$...`, `$6$...`, `$5$...`,

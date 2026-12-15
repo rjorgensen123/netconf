@@ -1933,6 +1933,64 @@ fn every_pem_block_but_a_certificate_is_redacted() {
     assert!(!r(ssh).contains("AAAAB3NzaC1yc2E"), "{}", r(ssh));
 }
 
+/// A public key block in RFC 4716 form, with a header and three base64 lines.
+const RFC4716_BLOCK: &str = "\
+---- BEGIN SSH2 PUBLIC KEY ----
+Comment: \"2048-bit RSA, an example key for x@example.com\"
+AAAAB3NzaC1yc2EAAAADAQABAAABAQC7exampleKeyLineOne0123456789abcdef
+exampleKeyLineTwo0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN
+exampleKeyLineThree0123456789==
+---- END SSH2 PUBLIC KEY ----";
+
+/// A public key block in RFC 4716 form with no END line, and two ordinary lines after it.
+const RFC4716_CUT: &str = "\
+---- BEGIN SSH2 PUBLIC KEY ----
+Comment: \"an example key\"
+exampleKeyLineTwo0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMN
+set system host-name r1
+set system domain-name example.net";
+
+/// **A public key block in RFC 4716 form is hidden whole** (0.8.0): every line between the
+/// marker lines, the header too; the marker lines stay.
+#[test]
+fn a_public_key_block_in_rfc4716_form_is_hidden_whole() {
+    let want = format!(
+        "---- BEGIN SSH2 PUBLIC KEY ----\n{REDACTED}\n{REDACTED}\n{REDACTED}\n{REDACTED}\n\
+         ---- END SSH2 PUBLIC KEY ----"
+    );
+    assert_eq!(r(RFC4716_BLOCK), want);
+}
+
+/// A public key block in RFC 4716 form with no END line is hidden to the end of the text
+/// (0.8.0).
+#[test]
+fn a_public_key_block_in_rfc4716_form_with_no_end_line_is_hidden_to_the_end() {
+    let want =
+        format!("---- BEGIN SSH2 PUBLIC KEY ----\n{REDACTED}\n{REDACTED}\n{REDACTED}\n{REDACTED}");
+    assert_eq!(r(RFC4716_CUT), want);
+}
+
+/// A text with a PEM block and no block in RFC 4716 form is filtered as it was (0.8.0).
+#[test]
+fn a_pem_block_with_no_rfc4716_block_is_filtered_as_before() {
+    let text = "-----BEGIN SSH2 PUBLIC KEY-----\nMIIEblockBody\n-----END SSH2 PUBLIC KEY-----\n\
+                set system host-name r1";
+    let want = format!(
+        "-----BEGIN SSH2 PUBLIC KEY-----\n{REDACTED}\n-----END SSH2 PUBLIC KEY-----\n\
+         set system host-name r1"
+    );
+    assert_eq!(r(text), want);
+}
+
+/// A second pass over a public key block in RFC 4716 form changes nothing (0.8.0).
+#[test]
+fn a_second_pass_over_a_public_key_block_in_rfc4716_form_changes_nothing() {
+    for text in [RFC4716_BLOCK, RFC4716_CUT] {
+        let once = r(text);
+        assert_eq!(r(&once), once, "{text}");
+    }
+}
+
 /// A character reference is read however many digits it has (0.7.0). `$` written
 /// with leading zeros is a `$` to every XML reader, and it was none here: the
 /// value went out as it came, for the consumer's reader to decode.

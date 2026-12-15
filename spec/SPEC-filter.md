@@ -237,7 +237,10 @@ a word that merely holds `key` or `password` is none, and where the name alone d
 context does. It is recognised **by form**: the equipment's hashed and obfuscated values (`$9$…` and
 its kin), the body of a key block, the base64 of an SSH public key, the password in a URL. And the
 equipment's own **`SECRET-DATA` mark** is a safety net for a secret the list does not know. Text is
-read as XML writes it, so a secret written with character references is still found.
+read as XML writes it, so a secret written with character references is still found. A public key
+block in RFC 4716 form is hidden whole: the lines between its `---- BEGIN SSH2 PUBLIC KEY ----` and
+`---- END SSH2 PUBLIC KEY ----` lines, header lines included, go as the lines of a key block do, and
+so does every line to the end of the text when it has no END line; the two marker lines stay.
 
 | What | Hidden or shown | Why |
 |---|---|---|
@@ -341,3 +344,4 @@ Outside netconf:
 | 0.1 | 2026-12-15 | Narrowed a known limit: a password in a URL holding ; , or ' is hidden |
 | 0.1 | 2026-12-15 | A secret element inside a device's error is hidden |
 | 0.1 | 2026-12-15 | The floor applies at every nesting level |
+| 0.1 | 2026-12-15 | A public key block in RFC 4716 form is hidden whole |
