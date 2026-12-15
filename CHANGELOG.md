@@ -65,6 +65,10 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-15 — An error for a chunked message that breaks the framing carried the buffer with the
   chunk headers in it, so a header that fell inside a secret kept the secret filter from seeing the
   secret whole. It carries the content without the chunk framing now, as a message cut off does.
+- 2026-12-15 — The floor was applied at the top level and one level down in a logical system or a
+  tenant, so `delete logical-systems LS1 tenants T1 system` passed it. It applies at every nesting
+  level now. A word that is a prefix of `logical-systems` or `tenants` is read as that level, as
+  the floor reads it at the top.
 
 ### Changed
 

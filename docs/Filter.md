@@ -169,8 +169,9 @@ The protected trees are the public constant `netconf::policy::DEFAULT_PROTECTED_
 `logical-systems <name>` and `tenants <name>`, the system itself cannot be deleted or emptied with
 `*`, and what stands under it is judged as it would be at the top level — by the floor, by the
 rules and by the read grants. `delete logical-systems LS1 protocols` is refused as
-`delete protocols` is. Nor can all of them go at once: `delete logical-systems` and
-`delete tenants` are refused too.
+`delete protocols` is. The floor holds at every nesting depth, in a tenant inside a logical system
+too: `delete logical-systems LS1 tenants T1 system` is refused as `delete system` is. Nor can all
+of them go at once: `delete logical-systems` and `delete tenants` are refused too.
 
 **Note what the floor is *not*:**
 

@@ -1318,8 +1318,8 @@ impl ConfigPolicy {
         //
         // The floor reads a word as a protected name, or as one it is a prefix of
         // (0.8.0) — see [`taken_as`] — at the top level, for `logical-systems` and
-        // `tenants`, and for the tree under a nested system. The rules that allow,
-        // below, compare as written.
+        // `tenants`, and for the tree under a nested system, at every depth. The rules
+        // that allow, below, compare as written.
         let whole = |path: &[String]| path.len() == 1 || (path.len() == 2 && path[1] == "*");
         let floor = |path: &[String]| {
             if c.op == Op::Delete && whole(path) {
@@ -1348,19 +1348,32 @@ impl ConfigPolicy {
                 ),
             });
         }
-        if let Some(nested_taken) = nested_word
-            && let Some(taken) = floor(floor_inner)
+        // The floor holds under a nested system at every depth (0.8.0): under each
+        // `logical-systems <name>` or `tenants <name>` the path goes into, a tenant in a
+        // logical system and so on down, the path that follows is held to the floor as
+        // the top level is. The refusal names the tree and the nested systems it stands
+        // in, from the top.
+        let mut taken_words: Vec<(&str, TakenAs<'_>)> = Vec::new();
+        let mut under: &[String] = &c.path;
+        while let Some(nested_taken) = under
+            .first()
+            .and_then(|w| taken_as(w, NESTED_CONFIGURATIONS))
+            && let Some(rest) = under.get(2..)
         {
-            return Err(Violation {
-                change: c.clone(),
-                reason: format!(
-                    "absolute floor: cannot delete the top-level tree «{}» of «{} {}»{}",
-                    floor_inner[0],
-                    c.path[0],
-                    c.path[1],
-                    prefix_clause(&[(&c.path[0], nested_taken), (&floor_inner[0], taken)])
-                ),
-            });
+            taken_words.push((&under[0], nested_taken));
+            under = rest;
+            if let Some(taken) = floor(under) {
+                taken_words.push((&under[0], taken));
+                return Err(Violation {
+                    change: c.clone(),
+                    reason: format!(
+                        "absolute floor: cannot delete the top-level tree «{}» of «{}»{}",
+                        under[0],
+                        c.path[..c.path.len() - under.len()].join(" "),
+                        prefix_clause(&taken_words)
+                    ),
+                });
+            }
         }
         // The allow rules, with default-deny behind them; under a nested
         // configuration, its inner path as at the top level, or the path as written.

@@ -1873,6 +1873,69 @@ fn the_floor_holds_inside_a_logical_system_and_a_tenant() {
     );
 }
 
+/// The ordinary policy with a rule that allows changes under every logical system.
+fn under_logical_systems() -> ConfigPolicy {
+    ConfigPolicy::with_default_floor().allow(
+        "logical-systems *",
+        Match::Subtree,
+        &[Op::Set, Op::Delete],
+    )
+}
+
+/// **The floor holds in a tenant inside a logical system** (0.8.0) as it does one
+/// level down, under a rule that would let the tree be deleted there.
+#[test]
+fn the_floor_holds_in_a_tenant_inside_a_logical_system() {
+    let p = under_logical_systems();
+    for (payload, refusal) in [
+        (
+            "delete logical-systems LS1 system",
+            "absolute floor: cannot delete the top-level tree «system» of «logical-systems LS1»",
+        ),
+        (
+            "delete tenants T1 system",
+            "absolute floor: cannot delete the top-level tree «system» of «tenants T1»",
+        ),
+        (
+            "delete logical-systems LS1 tenants T1 system",
+            "absolute floor: cannot delete the top-level tree «system» of «logical-systems LS1 \
+             tenants T1»",
+        ),
+    ] {
+        assert_eq!(p.check_set_payload(payload).expect_err(payload), refusal);
+    }
+}
+
+/// **The floor holds three nested systems down** (0.8.0).
+#[test]
+fn the_floor_holds_three_nested_systems_down() {
+    assert_eq!(
+        under_logical_systems()
+            .check_set_payload(
+                "delete logical-systems LS1 tenants T1 logical-systems LS2 interfaces"
+            )
+            .unwrap_err(),
+        "absolute floor: cannot delete the top-level tree «interfaces» of «logical-systems LS1 \
+         tenants T1 logical-systems LS2»"
+    );
+}
+
+/// **A tree the floor does not protect is left to the rules two nested systems down**
+/// (0.8.0), as it is at the top level.
+#[test]
+fn an_unprotected_tree_two_nested_systems_down_is_left_to_the_rules() {
+    let payload = "delete logical-systems LS1 tenants T1 event-options";
+    under_logical_systems()
+        .check_set_payload(payload)
+        .expect("a rule allows it, and the floor does not protect the tree");
+    assert_eq!(
+        ConfigPolicy::with_default_floor()
+            .check_set_payload(payload)
+            .unwrap_err(),
+        "default-deny: no rule allows this (op, path)"
+    );
+}
+
 /// The floor's refusal of a word taken as a prefix: what the floor says, then
 /// `«<word>» is taken as a prefix of «<tree>»`, for each such word.
 fn prefix_refusal(floor: &str, taken: &str) -> String {

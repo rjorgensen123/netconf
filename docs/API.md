@@ -1336,13 +1336,18 @@ words after `to` must be fewer than the path's, so the parser refuses it under e
 `logical-systems <name>` and `tenants <name>` hold a configuration of the same kind as the top
 level: the system itself is not deleted, nor emptied with `*`, and what is under it is
 judged as it would be at the top level, by the floor and by the rules — a rule matches the path
-under the system, or the path as written. A bare `delete <tree>` rips out something that makes the device
-unreachable or unmanageable. The floor compares **case-insensitively**: it is the one
+under the system, or the path as written. The floor holds at every nesting depth: under each
+`logical-systems <name>` or `tenants <name>` the path goes into, a tenant inside a logical system
+included, a protected tree named next is refused as it is at the top level. (A system that stands
+inside another system is not itself held by the floor: the rules decide whether it may be deleted.)
+A bare `delete <tree>` rips
+out something that makes the device unreachable or unmanageable. The floor compares **case-insensitively**: it is the one
 rule meant to hold on its own, not because default-deny also happens to catch `System`. It also
 takes a word that is a prefix of a protected name, in any case, as that name — at the top level,
-for `logical-systems` and `tenants`, and for the tree under a logical system or tenant — since the
-device may read the shorter word as the tree; of several names, the first in the list's order. A
-word that is itself a name in `KNOWN_TOP_LEVEL_HIERARCHIES` is never taken as a prefix:
+for `logical-systems` and `tenants`, and for the tree under a logical system or tenant, at every
+nesting depth — since the device may read the shorter word as the tree; of several names, the
+first in the list's order. A word that is itself a name in `KNOWN_TOP_LEVEL_HIERARCHIES` is never
+taken as a prefix:
 `delete routing` is judged by the rules, not as `routing-options`. The rules that allow compare as
 written.
 
@@ -1387,7 +1392,8 @@ release:
 - `absolute floor: cannot delete the top-level tree «<tree>»`, or `«<tree> *»` for the path with
   the literal `*` — for a nested system itself, `«logical-systems <name>»`
 - `absolute floor: cannot delete the top-level tree «<tree>» of «logical-systems <name>»` (or
-  `tenants`)
+  `tenants`); deeper down, the «…» holds every nested system from the top, as in `«system» of
+  «logical-systems LS1 tenants T1»`
 - either of the two floor refusals above followed by `— «<word>» is taken as a prefix of «<tree>»,
   since the device may read the shorter word as the tree` when the floor took a word as a prefix;
   with a second such word, `…, and «<word>» as a prefix of «<tree>», …`. The floor refusal's own
