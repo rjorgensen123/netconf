@@ -540,6 +540,22 @@ async fn all_deny_refuses_every_helper() {
 /// though the candidate is shared: a lock shuts others out of it, and a discard
 /// throws away what they had in it.
 ///
+/// **The refusal of a change names the commit check too** (0.8.0).
+#[tokio::test]
+async fn the_refusal_of_a_change_names_the_commit_check() {
+    let (mut s, _log) = session_without_policy(vec![]).await;
+    s.set_policy(ConfigPolicy::read_only());
+    match s.commit_check().await {
+        Err(NetconfError::Policy(reason)) => assert_eq!(
+            reason,
+            "the policy bound to this session permits no change — no load, no commit, no \
+             commit check, no rollback, no lock and no discard; it has no change grant, or is \
+             read_only or all_free(Ro)"
+        ),
+        other => panic!("expected a Policy refusal, got {other:?}"),
+    }
+}
+
 /// **Nor does it check a commit** (0.8.0): `commit_check` is refused too, since on
 /// Junos a commit check confirms a pending confirmed commit.
 #[tokio::test]

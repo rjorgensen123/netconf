@@ -150,8 +150,8 @@ impl<T: NetconfTransport> NetconfSession<T> {
         if action == Action::Change && !policy.permits_any_change() {
             return Err(NetconfError::Policy(
                 "the policy bound to this session permits no change — no load, no \
-                 commit, no rollback, no lock and no discard; it has no change grant, \
-                 or is read_only or all_free(Ro)"
+                 commit, no commit check, no rollback, no lock and no discard; it has \
+                 no change grant, or is read_only or all_free(Ro)"
                     .into(),
             ));
         }

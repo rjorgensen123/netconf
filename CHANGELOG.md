@@ -93,6 +93,8 @@ Every notable change to this crate is recorded here. The format follows
   and the error is `ChangedSinceConfirmed` with the new `ConfirmedCheck::NewConfirmed`, whose text
   says that the device is in use and to try again on a new session. A match on `ConfirmedCheck`
   without a wildcard no longer builds.
+- 2026-12-15 — The refusal of a change under a policy that permits none names the commit check too:
+  `… no load, no commit, no commit check, no rollback, no lock and no discard …`.
 
 ## [0.8.0-rc5] — 2026-12-10
 
