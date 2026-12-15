@@ -74,9 +74,32 @@ enum Unanswered {
         /// What happened instead of an answer, in words that hold nothing the
         /// device sent.
         why: &'static str,
+        /// Whether a reply came whole and was refused for what it holds (0.8.0): its
+        /// answer has come, and what the request did on the device is not known.
+        refused: bool,
     },
     /// The device sent data that no request asked for.
     Unasked,
+}
+
+/// How a request failed (0.8.0): with a reply that came whole and was refused for
+/// what it holds, or in any other way. The record the session keeps after it says
+/// which.
+enum Failure {
+    /// The reply is not text, has a line longer than the filter reads, or is not a
+    /// readable `<rpc-reply>`.
+    Refused(NetconfError),
+    /// Every other failure, and the device's `<rpc-error>`.
+    Other(NetconfError),
+}
+
+impl Failure {
+    /// The error the call returns.
+    fn into_error(self) -> NetconfError {
+        match self {
+            Failure::Refused(e) | Failure::Other(e) => e,
+        }
+    }
 }
 
 impl<T: NetconfTransport> NetconfSession<T> {
@@ -443,13 +466,16 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// The session sends a request only when the one before it has been answered, so
     /// the next message from the device is the answer to the request just sent. A
     /// request that ends in anything but the device's answer — a timeout, a broken
-    /// connection, a framing violation, a reply that is not this request's or cannot
-    /// be read, a call given up before its answer came — leaves that broken: its
-    /// answer may still come, and a request sent now would read it as its own. Junos
-    /// leaves `message-id` out of some replies, so nothing would tell. The request is
-    /// therefore recorded as unanswered, and every request after it is refused before
-    /// anything is sent. An `<rpc-error>` is the device's answer, and leaves the
-    /// session as it was.
+    /// connection, a framing violation, a reply whose `message-id` is not this
+    /// request's or cannot be read, a call given up before its answer came — leaves
+    /// that broken: its answer may still come, and a request sent now would read it
+    /// as its own. Junos leaves `message-id` out of some replies, so nothing would
+    /// tell. A reply that came whole and was refused for what it holds — not text, a
+    /// line longer than the filter reads, not a readable `<rpc-reply>` — leaves what
+    /// the request did on the device unknown (0.8.0). Either way the request is
+    /// recorded as unanswered, and every request after it is refused before anything
+    /// is sent. An `<rpc-error>` is the device's answer, and leaves the session as it
+    /// was.
     ///
     /// The record is made before the request is sent, and cleared once its answer
     /// has been read (0.8.0). A call whose future is dropped while it waits — a
@@ -491,13 +517,21 @@ impl<T: NetconfTransport> NetconfSession<T> {
             message_id: self.msg_id,
             operation: operation.clone(),
             why: "the call was given up before its answer came",
+            refused: false,
         });
-        let mut answer = self.send_and_read(inner).await;
+        // A reply that came whole and was refused for what it holds has a reason of
+        // its own (0.8.0): its answer has come.
+        let (mut answer, refused) = match self.send_and_read(inner).await {
+            Ok(xml) => (Ok(xml), false),
+            Err(Failure::Refused(e)) => (Err(e), true),
+            Err(Failure::Other(e)) => (Err(e), false),
+        };
         let why = match &answer {
             Ok(_) | Err(NetconfError::Device(_)) => {
                 self.unanswered = None;
                 return answer;
             }
+            Err(_) if refused => "a reply came whole and was refused",
             Err(NetconfError::Timeout { .. }) => "it got no answer within its time limit",
             Err(NetconfError::Transport(_)) => "the connection failed or ended before its answer",
             Err(_) => "what came back could not be read as its answer",
@@ -516,21 +550,24 @@ impl<T: NetconfTransport> NetconfSession<T> {
             message_id: self.msg_id,
             operation,
             why,
+            refused,
         });
         answer
     }
 
     /// The request on the wire and what comes back — see [`exchange`](Self::exchange).
-    async fn send_and_read(&mut self, inner: &str) -> Result<String, NetconfError> {
+    async fn send_and_read(&mut self, inner: &str) -> Result<String, Failure> {
         let env = rpc::wrap_rpc(self.msg_id, inner);
         if let Err(e) = self
             .transport
             .send(&encode(self.encode_mode, env.as_bytes()))
             .await
         {
-            return Err(with_partial(e, &self.decoder));
+            return Err(Failure::Other(with_partial(e, &self.decoder)));
         }
-        let reply = read_message(&mut self.transport, &mut self.decoder).await?;
+        let reply = read_message(&mut self.transport, &mut self.decoder)
+            .await
+            .map_err(Failure::Other)?;
         self.take_reply(reply)
     }
 
@@ -566,6 +603,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
                 message_id,
                 operation,
                 why,
+                ..
             } => format!("request {message_id} (<{operation}>){session}: {why}"),
             Unanswered::Unasked => {
                 format!("the device sent data that no request asked for{session}")
@@ -577,11 +615,21 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// [`unanswered`](Self::unanswered).
     fn out_of_step(&self) -> Option<NetconfError> {
         let unanswered = self.unanswered()?;
+        // What is known of what the device may still send (0.8.0): after a reply that
+        // came whole and was refused, the answer has come.
+        let known = match self.unanswered.as_ref()? {
+            Unanswered::Request { refused: true, .. } => {
+                "What the request did on the device is not known."
+            }
+            Unanswered::Request { .. } => {
+                "Its answer may still come, and a new request would read it as its own."
+            }
+            Unanswered::Unasked => "More may come, and a new request would read it as its answer.",
+        };
         Some(NetconfError::protocol(format!(
-            "the session is out of step, and sends nothing more — {unanswered}. Its \
-             answer may still come, and a new request would read it as its own. Close \
-             the session, check that the device answers, and read its state on a new \
-             one"
+            "the session is out of step, and sends nothing more — {unanswered}. {known} \
+             Close the session, check that the device answers, and read its state on a \
+             new one"
         )))
     }
 
@@ -596,10 +644,17 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// A reply as the session reads every one: text, the answer to the request just
     /// sent, and an `<rpc-reply>` — its errors failing the call, its warnings kept
     /// for `take_warnings`. The reply as the device wrote it, when it is a success.
-    fn take_reply(&mut self, reply: Vec<u8>) -> Result<String, NetconfError> {
+    ///
+    /// A reply refused for what it holds is a [`Failure::Refused`]; a `message-id`
+    /// that is not the request's, and the device's `<rpc-error>`, are
+    /// [`Failure::Other`] (0.8.0).
+    fn take_reply(&mut self, reply: Vec<u8>) -> Result<String, Failure> {
         // What came instead of text goes with the error, every byte of it (0.5.13).
         let xml = String::from_utf8(reply).map_err(|e| {
-            NetconfError::protocol_with("rpc-reply is not valid UTF-8", bytes_as_text(e.as_bytes()))
+            Failure::Refused(NetconfError::protocol_with(
+                "rpc-reply is not valid UTF-8",
+                bytes_as_text(e.as_bytes()),
+            ))
         })?;
 
         // A line longer than the filter reads refuses the reply when the policy filters
@@ -611,14 +666,14 @@ impl<T: NetconfTransport> NetconfSession<T> {
         if !self.secrets_allowed()
             && let Some(n) = crate::redact::line_past_the_bound(&xml)
         {
-            return Err(NetconfError::protocol_with(
+            return Err(Failure::Refused(NetconfError::protocol_with(
                 format!(
                     "rpc-reply: a line of the reply ({n} B) exceeds the maximum ({} B) the \
                      secret filter reads in one line",
                     crate::redact::MAX_FILTER_LINE
                 ),
                 xml,
-            ));
+            )));
         }
 
         // The reply must be the answer to THIS request.
@@ -647,19 +702,19 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // taken for an absent one.
         let message_id = rpc::reply_message_id_raw(&xml);
         if matches!(message_id, rpc::ReplyMessageId::Unreadable) {
-            return Err(NetconfError::protocol_with(
+            return Err(Failure::Other(NetconfError::protocol_with(
                 format!(
                     "the <rpc-reply> has an attribute that cannot be read — its message-id \
                      cannot be checked against the request's ({})",
                     self.msg_id
                 ),
                 xml,
-            ));
+            )));
         }
         if let rpc::ReplyMessageId::Read(raw) = message_id
             && raw != self.msg_id.to_string()
         {
-            return Err(NetconfError::protocol_with(
+            return Err(Failure::Other(NetconfError::protocol_with(
                 format!(
                     "reply message-id `{}` does not match the request's ({}) — this is \
                          an answer to something else, or the device did not echo the id as \
@@ -669,7 +724,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
                     self.msg_id
                 ),
                 xml,
-            ));
+            )));
         }
 
         // Every `<rpc-error>` is reported. An error fails the call and carries the
@@ -677,8 +732,10 @@ impl<T: NetconfTransport> NetconfSession<T> {
         // for `take_warnings`. What the device wrote in them goes through the
         // policy's filter before it is made printable.
         let filter = |text: &str| self.redacted(text.to_string());
-        let read = rpc::read_rpc_reply(&xml, &filter)?.finish(|text| self.redacted(text));
-        let warnings = rpc::split_reply_errors(read)?;
+        let read = rpc::read_rpc_reply(&xml, &filter)
+            .map_err(Failure::Refused)?
+            .finish(|text| self.redacted(text));
+        let warnings = rpc::split_reply_errors(read).map_err(Failure::Other)?;
         self.warnings.extend(warnings);
         Ok(xml)
     }
@@ -801,7 +858,9 @@ impl<T: NetconfTransport> NetconfSession<T> {
             }
             Err(e) => return Err(e),
         };
-        self.take_reply(reply).map(|_| None)
+        self.take_reply(reply)
+            .map(|_| None)
+            .map_err(Failure::into_error)
     }
 }
 

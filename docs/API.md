@@ -543,10 +543,12 @@ things the NETCONF layer does not know — first and foremost which host key SSH
 The session sends **one request at a time, and none on top of one that got no answer**. The next
 message from the device is then the answer to the request just sent. A request that ends in
 anything but the device's answer — a timeout, a connection that fails or ends, a framing violation,
-a reply with another `message-id`, a reply that cannot be read, a call given up before its answer
-came — breaks that: its answer may still come, and a request sent now would read it as its own.
-Junos leaves `message-id` out of some replies, so nothing would tell. An `<rpc-error>` is the
-device's answer, and changes nothing.
+a reply whose `message-id` is not the request's or cannot be read, a call given up before its
+answer came — breaks that: its answer may still come, and a request sent now would read it as its
+own. Junos leaves `message-id` out of some replies, so nothing would tell. A reply that came whole
+and was refused for what it holds — any refusal in the list under `rpc()` but the two about its
+`message-id` — leaves what the request did on the device unknown (0.8.0), and the session sends
+nothing more after it either. An `<rpc-error>` is the device's answer, and changes nothing.
 
 - The failure comes back as it is: `Timeout`, `Transport`, `Protocol`, and `CommitUnanswered` for a
   commit. A `Timeout` names the request at the end of its `during` (§8).
@@ -559,8 +561,11 @@ device's answer, and changes nothing.
 - `unanswered()` then says which request it was: `request <message-id> (<element>) on session
   <session-id> to <username>@<host>:<port>: <what happened>` — the session part as far as it is
   known — where what happened is `it got no answer within its time limit`, `the connection failed
-  or ended before its answer`, `what came back could not be read as its answer`, or `the call was
-  given up before its answer came`.
+  or ended before its answer`, `a reply came whole and was refused` (0.8.0) after a reply refused
+  for what it holds, `what came back could not be read as its answer` after a framing violation, a
+  reply whose `message-id` is not the request's or cannot be read, or an error of another kind
+  than `Timeout` or `Transport` from the transport's send or read, or `the call was given up
+  before its answer came`.
 - Data the device sends that no request asked for is held to the same rule, as far as the session
   sees it when the next request is about to go out. With every request answered, nothing is due
   from it; data the session has already read from the transport, together with the hello or an
@@ -581,7 +586,9 @@ device's answer, and changes nothing.
 - Every request after it is refused before anything is sent, as `Protocol`: `the session is out of
   step, and sends nothing more — <unanswered>. Its answer may still come, and a new request would
   read it as its own. Close the session, check that the device answers, and read its state on a
-  new one`.
+  new one`. After a reply that came whole and was refused, the middle sentence is `What the
+  request did on the device is not known.`, and after data no request asked for it is `More may
+  come, and a new request would read it as its answer.` (0.8.0).
 - `commit()`, `commit_confirmed` and `confirm_commit` return both refusals as the plain
   `Protocol`, not as `CommitUnanswered`: nothing was sent. On a session already out of step,
   `commit_confirmed`, `confirm_commit`, and `commit()` with the record of a confirmed commit kept,

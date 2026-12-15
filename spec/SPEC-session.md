@@ -103,25 +103,27 @@ operations' and the raw request's alike.
 ## 4. After a request that got no answer
 
 A request is unanswered when it ends in anything but the device's answer: a time limit that ran
-out, a connection that failed or ended, a framing violation, an answer with another identifier, an
-answer that cannot be read, a call given up while it waits. **A request is recorded as outstanding
-before it is sent**, so a call that is given up while it waits leaves its request unanswered too.
-The session keeps no clock: the time limits are the transport's (SPEC-transport), and one that
-runs out reaches the session as the failure of the request. An answer that holds an error is an
-answer, and changes nothing.
+out, a connection that failed or ended, a framing violation, an answer whose identifier is another
+or cannot be read, an answer that came whole and was refused for what it holds, a call given up
+while it waits. **A request is recorded as outstanding before it is sent**, so a call that is given
+up while it waits leaves its request unanswered too. The session keeps no clock: the time limits
+are the transport's (SPEC-transport), and one that runs out reaches the session as the failure of
+the request. An answer that holds an error is an answer, and changes nothing.
 
 **After an unanswered request the session sends nothing more.** The answer may still come, and a
 request sent now would read it as its own; since the equipment leaves the identifier out of some
-replies, nothing would tell. Every later request is refused before anything is sent. The session
-says which request it was, by identifier and element, on which session and to whom as far as it
-knows them, and what happened instead of an answer; the failure itself comes back as it was.
+replies, nothing would tell. An answer that came whole and was refused for what it holds has come,
+and what the request did on the device is not known. Every later request is refused before
+anything is sent. The session says which request it was, by identifier and element, on which
+session and to whom as far as it knows them, what happened instead of an answer, and whether its
+answer may still come or what it did is not known; the failure itself comes back as it was.
 
 **Data from the device that no request asked for puts the session out of step the same way.** With
-every request answered nothing is due, and data that is there would be read as the next answer.
-Before it sends the request of an operation or a raw request, the session looks at what it has read
-and not used, and takes what the transport can hand over without waiting; with data there, the
-request is not sent. What arrives after that look is read as the request's answer and held to every
-check an answer is held to.
+every request answered nothing is due, data that is there would be read as the next answer, and
+more may come. Before it sends the request of an operation or a raw request, the session looks at
+what it has read and not used, and takes what the transport can hand over without waiting; with
+data there, the request is not sent. What arrives after that look is read as the request's answer
+and held to every check an answer is held to.
 
 **Refusing further use is the chosen landing**: the session says what actually happened, sends
 nothing more and does not guess. The device may have carried the request out, and finding out is
@@ -259,3 +261,4 @@ Outside netconf:
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
 | 0.1 | 2026-12-14 | Corrected: which failures of the change flow discard and unlock |
+| 0.1 | 2026-12-15 | Corrected: what the session says after a reply it refused |

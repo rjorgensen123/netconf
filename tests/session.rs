@@ -1553,6 +1553,91 @@ async fn after_a_timeout_the_session_sends_nothing_more() {
     }
 }
 
+/// **After a reply refused for what it holds, the refusal says it came** (0.8.0):
+/// here a reply that is not readable XML. Its answer has come, and what the request
+/// did on the device is not known.
+#[tokio::test]
+async fn after_a_reply_that_is_not_readable_xml_the_refusal_says_it_came_whole() {
+    use netconf::NetconfError;
+    let reply = format!(
+        "<rpc-reply xmlns=\"{}\" message-id=\"1\"><a></b></rpc-reply>",
+        rpc::BASE_1_0
+    );
+    let t = MockTransport::new(vec![hello(false), encode(Framing::Eom, reply.as_bytes())]);
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => {
+            assert!(detail.contains("parse error"), "{detail}");
+        }
+        other => panic!("expected a Protocol error, got {other:?}"),
+    }
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+            detail,
+            "the session is out of step, and sends nothing more — request 1 \
+             (<get-configuration>): a reply came whole and was refused. What the request \
+             did on the device is not known. Close the session, check that the device \
+             answers, and read its state on a new one"
+        ),
+        other => panic!("expected the out-of-step refusal, got {other:?}"),
+    }
+}
+
+/// **After a reply that is not UTF-8, the refusal says it came** (0.8.0): its answer
+/// has come, and what the request did on the device is not known.
+#[tokio::test]
+async fn after_a_reply_that_is_not_utf8_the_refusal_says_it_came_whole() {
+    use netconf::NetconfError;
+    let reply = b"<rpc-reply message-id=\"1\"><ok/>\xff</rpc-reply>";
+    let t = MockTransport::new(vec![hello(false), encode(Framing::Eom, reply)]);
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => {
+            assert!(detail.contains("not valid UTF-8"), "{detail}");
+        }
+        other => panic!("expected a Protocol error, got {other:?}"),
+    }
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+            detail,
+            "the session is out of step, and sends nothing more — request 1 \
+             (<get-configuration>): a reply came whole and was refused. What the request \
+             did on the device is not known. Close the session, check that the device \
+             answers, and read its state on a new one"
+        ),
+        other => panic!("expected the out-of-step refusal, got {other:?}"),
+    }
+}
+
+/// **After a reply that is another request's, its own answer may still come**, and
+/// the refusal of the next request says so.
+#[tokio::test]
+async fn after_a_reply_for_a_different_request_the_answer_may_still_come() {
+    use netconf::NetconfError;
+    let reply = format!(
+        "<rpc-reply xmlns=\"{}\" message-id=\"99\"><ok/></rpc-reply>",
+        rpc::BASE_1_0
+    );
+    let t = MockTransport::new(vec![hello(false), encode(Framing::Eom, reply.as_bytes())]);
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => {
+            assert!(detail.contains("does not match"), "{detail}");
+        }
+        other => panic!("expected a Protocol error, got {other:?}"),
+    }
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+            detail,
+            "the session is out of step, and sends nothing more — request 1 \
+             (<get-configuration>): what came back could not be read as its answer. Its \
+             answer may still come, and a new request would read it as its own. Close the \
+             session, check that the device answers, and read its state on a new one"
+        ),
+        other => panic!("expected the out-of-step refusal, got {other:?}"),
+    }
+}
+
 /// A transport that hands out its pieces and then waits for ever, standing in for a
 /// device that has gone quiet. What the session sends is kept in `sent`.
 struct GoesQuiet {
@@ -1751,6 +1836,37 @@ async fn data_no_request_asked_for_ends_what_the_session_sends() {
         s.rpc("<unlock/>").await,
         Err(NetconfError::Protocol { .. })
     ));
+}
+
+/// **After data no request asked for, the refusal says more may come** (0.8.0): no
+/// request is waiting for it, and a new one would read it as its answer.
+#[tokio::test]
+async fn after_data_no_request_asked_for_the_refusal_says_more_may_come() {
+    use netconf::NetconfError;
+    let reply = format!("<rpc-reply xmlns=\"{}\"><ok/></rpc-reply>", rpc::BASE_1_0);
+    let mut twice = encode(Framing::Eom, reply.as_bytes());
+    twice.extend(encode(Framing::Eom, reply.as_bytes()));
+    let t = MockTransport::new(vec![hello(false), twice]);
+    let mut s = NetconfSession::establish(t, true).await.unwrap();
+    s.rpc("<lock/>")
+        .await
+        .expect("the first reply is the answer");
+    match s.rpc("<commit-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => {
+            assert!(detail.contains("no request asked for"), "{detail}");
+        }
+        other => panic!("expected a Protocol error, got {other:?}"),
+    }
+    match s.rpc("<unlock/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+            detail,
+            "the session is out of step, and sends nothing more — the device sent data \
+             that no request asked for. More may come, and a new request would read it as \
+             its answer. Close the session, check that the device answers, and read its \
+             state on a new one"
+        ),
+        other => panic!("expected the out-of-step refusal, got {other:?}"),
+    }
 }
 
 /// **Data no request asked for is filtered without its chunk headers** (0.8.0), as

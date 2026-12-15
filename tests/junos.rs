@@ -1423,6 +1423,35 @@ async fn a_reply_with_a_line_past_the_filters_bound_is_refused_unless_secrets_ar
     assert!(s.get_configuration(interfaces).await.unwrap() == reply);
 }
 
+/// **After a reply refused for a line past the filter's bound, the refusal says it
+/// came** (0.8.0): its answer has come, and what the request did on the device is not
+/// known.
+#[tokio::test]
+async fn after_a_reply_with_a_line_past_the_filters_bound_the_refusal_says_it_came_whole() {
+    let long = "x".repeat(256 * 1024 + 1);
+    let reply = format!("<rpc-reply xmlns=\"{BASE_1_0}\"><output>\n{long}\n</output></rpc-reply>");
+    let (mut s, _l) = session_without_policy(vec![eom(&reply)]).await;
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => {
+            assert!(
+                detail.contains("secret filter reads in one line"),
+                "{detail}"
+            );
+        }
+        other => panic!("expected Protocol, got {:.300}", format!("{other:?}")),
+    }
+    match s.rpc("<get-configuration/>").await {
+        Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+            detail,
+            "the session is out of step, and sends nothing more — request 1 \
+             (<get-configuration>): a reply came whole and was refused. What the request \
+             did on the device is not known. Close the session, check that the device \
+             answers, and read its state on a new one"
+        ),
+        other => panic!("expected the out-of-step refusal, got {other:?}"),
+    }
+}
+
 /// **The confirming commit is withheld when the device changed** (0.5.12). After a
 /// confirmed commit the session records the device's last commit; the commit that
 /// is to confirm it first reads the commit information again and the candidate's

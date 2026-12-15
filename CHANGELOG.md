@@ -62,6 +62,11 @@ Every notable change to this crate is recorded here. The format follows
   is the pin a `connect` is let in with. The guard on the documented names reads a re-export written
   without braces, the krypto version in `docs/API.md` is held to the manifest, and the texts of
   `WithReplies` and `CloseFailed` are tested.
+- 2026-12-15 — After a reply that came whole and was refused for what it holds, the refusal of the
+  next request said `Its answer may still come`. It says `a reply came whole and was refused. What
+  the request did on the device is not known.` now. After data that no request asked for it says
+  `More may come, and a new request would read it as its answer.` The session sends nothing more,
+  as before.
 
 ## [0.8.0-rc5] — 2026-12-10
 
