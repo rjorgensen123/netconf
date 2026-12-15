@@ -1030,6 +1030,44 @@ fn what_the_errors_of_a_reply_hold_is_bounded() {
     }
 }
 
+/// **An element that opens inside a field of an `<rpc-error>` counts against the same
+/// bound** (0.8.0): its name and the string it is kept as, twice in `<error-info>`. A
+/// reply of open elements inside an error field held many times the bound. An error
+/// with a few nested elements reads as before.
+#[test]
+fn open_elements_inside_an_error_count_against_its_bound() {
+    // Each open `<a>` counts a string, 24 bytes on a 64-bit target, and its name, so
+    // about 42 000 of them pass 1 MiB in a plain field and half as many in
+    // `<error-info>`; 100 000, 300 KB of reply, pass it on a 32-bit target as well.
+    for field in ["error-message", "error-info"] {
+        let xml = format!("<rpc-reply><rpc-error><{field}>{}", "<a>".repeat(100_000));
+        match parse_rpc_reply(&xml) {
+            Err(NetconfError::Protocol { detail, .. }) => assert_eq!(
+                detail,
+                "rpc-reply: the device's error text exceeds the maximum (1048576 B) the \
+                 errors of one reply may hold",
+                "{field}"
+            ),
+            Err(e) => panic!(
+                "{field}: expected a Protocol error, got {:.300}",
+                e.to_string()
+            ),
+            Ok(_) => panic!("{field}: expected a Protocol error, got Ok"),
+        }
+    }
+
+    let small = "<rpc-reply><rpc-error><error-severity>error</error-severity>\
+                 <error-message>bad <b><i>unit</i></b> here</error-message>\
+                 <error-info><a>x<b>y</b></a></error-info></rpc-error></rpc-reply>";
+    match parse_rpc_reply(small) {
+        Err(NetconfError::Device(d)) => {
+            assert_eq!(d.message.as_deref(), Some("bad unit here"));
+            assert_eq!(d.info.as_deref(), Some("a: x · a/b: y"));
+        }
+        other => panic!("expected a Device error, got {other:?}"),
+    }
+}
+
 /// **Nothing but whitespace, comments, processing instructions and the declaration
 /// stands outside the root element** (0.8.0), of a reply or a hello. A second root,
 /// text before the root, or a CDATA section or a reference after it, was read past: a second `<rpc-reply>` went with the first

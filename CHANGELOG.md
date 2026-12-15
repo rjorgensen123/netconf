@@ -55,6 +55,9 @@ Every notable change to this crate is recorded here. The format follows
   (`<rpc-error><authentication-key>…`) was shown. The text inside such an element is hidden now,
   beside what the filter hides in the text. A comment or a processing instruction inside it is
   still read as text.
+- 2026-12-15 — An element that opens inside a field of a device's error was kept without being
+  counted against the 1 MiB that the errors of one reply may hold, so a reply of open elements made
+  the reader hold many times that. Each one counts now, and a reply past the bound is refused.
 
 ### Changed
 

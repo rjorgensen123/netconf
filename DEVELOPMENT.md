@@ -115,8 +115,9 @@ against the code, and the checks (`check_target`, `Timeouts::validate`, the comm
 **An input a change adds gets an upper bound, an error that says when it is hit, and a line in
 `docs/API.md`.** Refused past a bound today: a message from the device over `DEFAULT_MAX_MESSAGE`
 (64 MiB) or in more than `MAX_CHUNKS` chunks, a chunk size of more than ten digits, a reply whose
-errors gather more than 1 MiB of the device's text and a fixed cost per error and per entry, a
-commit history in one reply that holds more than 1 MiB of the device's text and names and a fixed
+errors gather more than 1 MiB of the device's text, a fixed cost per error and per entry, and the
+names and a fixed cost of the elements that open inside an error's fields, a commit history in one
+reply that holds more than 1 MiB of the device's text and names and a fixed
 cost per entry and per field, a hello whose elements and capabilities hold more than 1 MiB of names
 and text and a fixed cost per element and per capability, a reply that holds a line longer than
 256 KiB, the most the read filter reads in one line, when the policy filters (wherever else the

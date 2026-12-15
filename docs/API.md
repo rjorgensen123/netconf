@@ -462,8 +462,9 @@ message-id="N">` (N counts from 1 per session) and returns the raw reply. What i
   it`;
 - errors that gather more than 1 MiB, 1048576 bytes, together (0.8.0): the device's text in
   every field of every `<rpc-error>` of the reply, what `other` holds, and the names `info` and
-  `other` keep, counted as they are read, and a fixed cost for each `<rpc-error>` and for each
-  entry kept in `other` or in the parts of `info`, near what each takes in memory: `rpc-reply:
+  `other` keep, counted as they are read, a fixed cost for each `<rpc-error>` and for each entry
+  kept in `other` or in the parts of `info`, and for each element that opens inside a field its
+  name and a fixed cost, twice inside `<error-info>`, near what each takes in memory: `rpc-reply:
   the device's error text exceeds the maximum (1048576 B) the errors of one reply may hold`.
   Each element nested in `<error-info>` carries the names of the elements it stands in, so it is
   the depth of the nesting, or a great many elements, more than the length of the reply, that

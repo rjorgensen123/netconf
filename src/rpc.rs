@@ -683,10 +683,11 @@ impl OpenField {
 /// The most the errors of one reply may gather, in bytes (0.8.0): the text of every
 /// field of every `<rpc-error>`, what `other` holds and the names it and `info`
 /// keep, counted as they are read, and a fixed cost for each `<rpc-error>` and each
-/// entry kept in `other` or in the parts of `info`. Each element nested in
-/// `<error-info>` carries the names of every element it stands in, so without a
-/// bound a small reply nested deep asked for memory in proportion to the square of
-/// its depth, and one of empty elements for many times its length.
+/// entry kept in `other` or in the parts of `info`; every element that opens inside a
+/// field counts its name and a fixed cost for each place it is kept. Each element
+/// nested in `<error-info>` carries the names of every element it stands in, so
+/// without a bound a small reply nested deep asked for memory in proportion to the
+/// square of its depth, and one of empty elements for many times its length.
 const MAX_ERROR_TEXT: usize = 1024 * 1024;
 
 /// What each `<rpc-error>` costs against [`MAX_ERROR_TEXT`] besides its text
@@ -701,6 +702,11 @@ const OTHER_ENTRY_COST: usize = size_of::<(String, String)>();
 /// What each part of `info` costs against [`MAX_ERROR_TEXT`] besides its text
 /// (0.8.0): the string it is kept as.
 const INFO_PART_COST: usize = size_of::<String>();
+
+/// What each element that opens inside a field of an `<rpc-error>` costs against
+/// [`MAX_ERROR_TEXT`] besides its name, for each place it is kept (0.8.0): the string
+/// its name is kept as.
+const OPEN_INSIDE_COST: usize = size_of::<String>();
 
 /// The most the commit history of one `<get-commit-information>` reply may hold, in
 /// bytes (0.8.0): the text of every field of every `<commit-history>` entry and the
@@ -939,12 +945,18 @@ pub(crate) fn read_rpc_reply(
                     // Inside `error-info` the nested names are kept (0.5.13).
                     match cur_field.as_mut() {
                         Some(open) if matches!(open.field, Field::Info) => {
+                            // Its name is kept twice, in `path` and in `inside`, and
+                            // counted so before it is kept (0.8.0).
+                            gathered.take(2 * (OPEN_INSIDE_COST + name.len()))?;
                             open.nested += 1;
                             open.flush_info(&mut cur, &mut gathered)?;
                             open.path.push(String::from_utf8_lossy(name).into_owned());
                             open.open_inside(name, hide, cur.len());
                         }
                         Some(open) => {
+                            // Its name is kept in `inside`, and counted so before it is
+                            // kept (0.8.0).
+                            gathered.take(OPEN_INSIDE_COST + name.len())?;
                             open.nested += 1;
                             open.open_inside(name, hide, cur.len());
                         }
