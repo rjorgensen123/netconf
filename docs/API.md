@@ -716,7 +716,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
  pub async fn commit_check(&mut self) -> Result<String, NetconfError>; // the <rpc-reply>, secrets redacted; a change; refused while the record of a confirmed commit is kept
  pub async fn commit(&mut self, comment: Option<&str>) -> Result<String, NetconfError>; // the <rpc-reply>; no readable answer → CommitUnanswered; confirming a confirmed commit: checks the device first
  pub async fn commit_confirmed(&mut self, minutes: u32, comment: Option<&str>)
- -> Result<String, NetconfError>; // the <rpc-reply>; no readable answer → CommitUnanswered; records the device's last commit
+ -> Result<String, NetconfError>; // the <rpc-reply>; no readable answer → CommitUnanswered; records the device's last commit; with a record kept: checks the device's last commit first
  pub fn confirmed_commit(&self) -> Option<String>; // the record commit_confirmed keeps, secrets redacted; the device is not asked; None when none was kept, or this session's commit that confirms it went through
  pub async fn commit_history(&mut self) -> Result<Vec<CommitRecord>, NetconfError>; // the device's commits as data, the newest first
  pub async fn rollback(&mut self, n: u32) -> Result<String, NetconfError>; // the <rpc-reply>; 0 = last committed; n > 0 needs all_free(Rwd)
@@ -800,6 +800,12 @@ session keeps the record, `commit_check` is refused as `Policy` before anything 
 check confirms a pending confirmed commit — commit() is the call that confirms it, with its check
 that the device has not changed (denied, fail-closed)`. The refusal stands as long as the record
 does. A commit check from another session, or sent with the raw `rpc`, is not stopped by it.
+**A new confirmed commit is held to the record as well** (0.8.0). While the session keeps it,
+`commit_confirmed` reads the history before the commit as the confirming `commit` reads it, with
+a first entry, and makes the last-commit part of that check; the candidate is not checked. If the
+last commit is another one, nothing is sent, the record stays, and the commit is **withheld** as
+`ChangedSinceConfirmed` with the check `NewConfirmed` (§8), carrying what the confirming commit's
+error carries (below). When the last commit is still the recorded one, the call goes on as above.
 `confirmed_commit()` reads the record, as the policy lets it through, and asks the device
 nothing: it is `None` when the session kept no record, or once its own `commit` that confirms it
 has gone through, and still `Some` after the device has rolled the confirmed commit back by
@@ -833,7 +839,7 @@ What each helper sends. *Escaped* means `&`, `<` and `>` become entities — not
 | `load_configuration`, `Xml` | `<load-configuration action="<action>"><configuration>` payload **verbatim** — the caller owns its well-formedness |
 | `commit_check` | `<commit-configuration><check/></commit-configuration>` — nothing is sent while the session keeps the record of a confirmed commit (above) |
 | `commit` | `<commit-configuration/>`, or with `<log>` comment, escaped — a comment that is not one line of printable ASCII and a tab, or is longer than `MAX_COMMIT_COMMENT`, is refused and nothing is sent (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it. When the session keeps the record of a confirmed commit: first `<get-commit-information/>`, then the compare RPC, then the commit; when the last commit is another, no commit, and the compare RPC against rollback N when the confirmed commit is still in the history |
-| `commit_confirmed` | `<commit-configuration><confirmed/><confirm-timeout>` minutes, then the optional `<log>` comment, escaped — minutes outside 1 to 65535, and a comment that breaks the rule `commit` holds it to, are refused, and then nothing is sent and the commit history is not read (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it; `<get-commit-information/>` before the commit, and again after it |
+| `commit_confirmed` | `<commit-configuration><confirmed/><confirm-timeout>` minutes, then the optional `<log>` comment, escaped — minutes outside 1 to 65535, and a comment that breaks the rule `commit` holds it to, are refused, and then nothing is sent and the commit history is not read (below); with `set_synchronize_commits(true)`, `<synchronize/>` first inside it; `<get-commit-information/>` before the commit, and again after it. When the session keeps the record of a confirmed commit and the last commit is another, no commit, and the compare RPC against rollback N when the confirmed commit is still in the history |
 | `rollback` | `<load-configuration rollback="n"/>` |
 | `discard_changes` | `<discard-changes/>` |
 | `get_configuration` | `<get-configuration/>`, or the filter inside `<get-configuration>`, serialized from what the read gate parsed |
@@ -1646,7 +1652,7 @@ pub enum NetconfError { // #[non_exhaustive]
  Timeout { op: &'static str, limit: Duration, during: String, partial: String, stderr: String }, // op: "ssh-connect" · "ssh-subsystem" · "rpc-recv" · "rpc-send" · "session-ttl"; limit = the time limit that ran out; during = what was going on, and through a session which request, empty when nothing said; partial = the incomplete message; stderr = what the device wrote on stderr, empty when nothing
  Policy(String), // the session refused the request and did not send it — the policy, or a rule that holds under every policy
  Drift { fresh: String }, // the diff changed between approval and commit; fresh = the fresh diff
- ChangedSinceConfirmed(Box<DeviceChanged>), // the device changed between a confirmed commit and its confirming commit, which was withheld
+ ChangedSinceConfirmed(Box<DeviceChanged>), // the device changed after a confirmed commit; the confirming commit, or a new confirmed commit, was withheld
  CommittedThenFailed { reply: String, error: Box<NetconfError> }, // the commit succeeded, then a later step failed; reply = the answer to the commit
  CommitUnanswered(Box<NetconfError>), // a commit got no readable answer; inner = what happened
  CleanupFailed { error: Box<NetconfError>, cleanup: Vec<(&'static str, NetconfError)> }, // steps "discard-changes", "unlock"; "close", "disconnect"
@@ -1667,7 +1673,7 @@ pub enum TransportError { // #[non_exhaustive]
 
 // DeviceChanged, ConfirmedCheck, SshMessages, ExitSignal and SshDisconnect are in netconf::error,
 // not re-exported at the root.
-pub struct DeviceChanged { // what withheld a confirming commit
+pub struct DeviceChanged { // what withheld a confirming commit, or a new confirmed commit
  pub check: ConfirmedCheck,
  pub confirmed: String, // the recorded entry: name=value, joined with " · "
  pub now: String, // the device's last entry now, written the same way
@@ -1675,7 +1681,7 @@ pub struct DeviceChanged { // what withheld a confirming commit
  pub diff: Option<String>, // None when rollback is, and when fetching it failed
  pub diff_error: Option<Box<NetconfError>>, // why the diff could not be fetched
 }
-pub enum ConfirmedCheck { LastCommit, Candidate }
+pub enum ConfirmedCheck { LastCommit, Candidate, NewConfirmed } // NewConfirmed: a new confirmed commit withheld before it was sent (0.8.0)
 
 pub struct SshMessages { // what the device said over SSH; Default = nothing
  pub stderr: Option<String>, // what the device wrote on the subsystem's stderr, not handed over before; redacted and printable
@@ -1861,7 +1867,7 @@ a control character, or U+2028/U+2029, is written out as an escape (`\n`, `\r`, 
 | Type | Text |
 |---|---|
 | `NetconfError` | `transport: …` · `protocol: <detail>`, then `; the device sent: <received>` when it is `Some` · `device: <DeviceError>` · `timeout: <op> after <limit>`, with `<limit>` written as `Duration` writes itself (`180s`, `1.5s`, `500ms`), then `, <during>`, made printable, when it is not empty, then `; the incomplete message so far: <partial>` when it is not empty, then `; the device wrote on stderr: <stderr>` when it is not empty · `policy: …` · `drift: a fresh show\|compare deviates from the approved one; the fresh diff: <fresh>` · `changed since the confirmed commit: <DeviceChanged>` · `committed: the commit succeeded, then this failed: <error>`, then `; the device's answer to the commit: <reply>` · `commit unanswered: a commit was sent and no readable answer came back: <error>` · `<error>; the cleanup after it failed too: <step>: <error>; …` (`CleanupFailed`, 0.5.7) · `<error>`, then `; the device's answer to <step>: <reply>` for each in `replies` (`WithReplies`, 0.5.13) · `close: <error>`, then `; the session held this <severity>: <DeviceError>` for each warning, `<severity>` being `warning` when the entry has none, then what the device said over SSH as for `Closed` (`CloseFailed`, 0.5.13) · `<error>`, then `; the device wrote on stderr: <stderr>` when it is not empty (`WithStderr`, 0.8.0) |
-| `DeviceChanged` | `the device's last commit is no longer the confirmed one — it was «<confirmed>», it is «<now>»; the confirming commit is withheld, and the device rolls the confirmed commit back by itself when its timeout runs out`, or `the candidate holds <n> line(s) of changes that are not the confirmed commit's; …`; then `; the diff against rollback <N>: <diff>`, `; the diff against rollback <N> could not be fetched: <error>`, or `; the confirmed commit is no longer in the device's commit history, so there is no rollback to compare with` |
+| `DeviceChanged` | `the device's last commit is no longer the confirmed one — it was «<confirmed>», it is «<now>»; the confirming commit is withheld, and the device rolls the confirmed commit back by itself when its timeout runs out`, or `the candidate holds <n> line(s) of changes that are not the confirmed commit's; …`, or (`NewConfirmed`, 0.8.0) `the device's last commit is no longer the confirmed one — it was «<confirmed>», it is «<now>»: someone else has committed on the device, or it has rolled the confirmed commit back. The new confirmed commit is withheld and nothing was sent; the device is in use — wait a little, read its state, and try again on a new session`; then `; the diff against rollback <N>: <diff>`, `; the diff against rollback <N> could not be fetched: <error>`, or `; the confirmed commit is no longer in the device's commit history, so there is no rollback to compare with` |
 | `DeviceError` | `<tag>: <message> [path: <path>]` (`unknown` / `(no message)` when absent); for a translated tag `<tag> — <meaning> (RFC 6241, Appendix A): <message> …`; then ` [info: <info>]`, ` [app-tag: <app_tag>]` and ` [type: <error_type>]` for each that is present, and ` [<name>: <text>]` for each entry in `other`; then `; also <severity>: <DeviceError>` for each entry in `also`, `<severity>` being `error` when the entry has none; then `; the reply besides its errors: <rest>` when `rest` is present |
 | `TransportError` | `io: …` · `invalid options: …` · `negotiation (<detail>); peer offered: <a, b>` · `host key: <detail>; device presented: <fingerprint>`, or without the second part when `observed` is `None` · ``the device did not offer the NETCONF subsystem — NETCONF over SSH is not enabled on the device (Junos: `set system services netconf ssh`)``, then `; the device said: <stderr>` when `stderr` is not empty · `SSH password authentication rejected by the device — <methods>`, or `the device ACCEPTED the password but requires further authentication — <methods>` under `partial_success`, where `<methods>` is `the device says it accepts: <a, b>` or `the device named no other method` · `closed: <detail>`, then the incomplete message as for `Timeout`. `SubsystemUnavailable` and `Closed` then add what the device said over SSH, each part present: `; the device wrote on stderr: <stderr>`, `; the subsystem's exit status: <n>`, `; the subsystem's exit signal: <name>[, core dumped][, the device said: <message>]`, `; the device disconnected, reason code <n>[, and said: <description>]`, `; the device's login banner: <banner>` |
 

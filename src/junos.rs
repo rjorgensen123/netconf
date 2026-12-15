@@ -319,6 +319,38 @@ impl<T: NetconfTransport> NetconfSession<T> {
         pending: &ConfirmedCommit,
     ) -> Result<(), NetconfError> {
         let history = self.read_commit_history().await?;
+        self.check_last_commit(pending, &history, ConfirmedCheck::LastCommit)
+            .await?;
+        // `commit_history` refuses a history without a first entry.
+        let last = history[0].line();
+        let diff = self.compare_raw().await?;
+        if !diff.is_empty() {
+            return Err(NetconfError::ChangedSinceConfirmed(Box::new(
+                DeviceChanged {
+                    check: ConfirmedCheck::Candidate,
+                    confirmed: self.shown(pending.entry.line()),
+                    now: self.shown(last),
+                    rollback: Some(0),
+                    diff: Some(self.redacted(diff)),
+                    diff_error: None,
+                },
+            )));
+        }
+        Ok(())
+    }
+
+    /// The last-commit part of [`check_unchanged_since`](Self::check_unchanged_since),
+    /// which [`commit_confirmed`](Self::commit_confirmed) also makes before a new
+    /// confirmed commit (0.8.0): the device's last commit in `history`, read with
+    /// [`read_commit_history`](Self::read_commit_history), is still the recorded one,
+    /// or the error is `ChangedSinceConfirmed` as `check`, with both entries and the
+    /// diff as described there.
+    async fn check_last_commit(
+        &mut self,
+        pending: &ConfirmedCommit,
+        history: &[CommitEntry],
+        check: ConfirmedCheck,
+    ) -> Result<(), NetconfError> {
         // `commit_history` refuses a history without a first entry.
         let last = history[0].line();
         if last != pending.entry.line() {
@@ -341,25 +373,12 @@ impl<T: NetconfTransport> NetconfSession<T> {
             };
             return Err(NetconfError::ChangedSinceConfirmed(Box::new(
                 DeviceChanged {
-                    check: ConfirmedCheck::LastCommit,
+                    check,
                     confirmed: self.shown(pending.entry.line()),
                     now: self.shown(last),
                     rollback: place,
                     diff,
                     diff_error,
-                },
-            )));
-        }
-        let diff = self.compare_raw().await?;
-        if !diff.is_empty() {
-            return Err(NetconfError::ChangedSinceConfirmed(Box::new(
-                DeviceChanged {
-                    check: ConfirmedCheck::Candidate,
-                    confirmed: self.shown(pending.entry.line()),
-                    now: self.shown(last),
-                    rollback: Some(0),
-                    diff: Some(self.redacted(diff)),
-                    diff_error: None,
                 },
             )));
         }
@@ -468,6 +487,16 @@ impl<T: NetconfTransport> NetconfSession<T> {
     /// history (0.8.0); an empty `<commit-information/>` is a device that has not
     /// committed.
     ///
+    /// **A new confirmed commit is held to the record the session keeps** (0.8.0).
+    /// When an earlier `commit_confirmed` on this session left its record, the
+    /// history read before the commit is the one the confirming
+    /// [`commit`](Self::commit) reads, with a first entry, and its last commit has to
+    /// be the recorded one; the candidate is not checked. If it is another, nothing is
+    /// sent, the record stays, and the error is
+    /// [`ChangedSinceConfirmed`](NetconfError::ChangedSinceConfirmed) with
+    /// [`ConfirmedCheck::NewConfirmed`], carrying both entries and the diff as the
+    /// confirming `commit`'s does.
+    ///
     /// `minutes` is 1 to 65535 (0.8.0), the range Juniper documents: any other is refused
     /// as [`Policy`](NetconfError::Policy) before anything is sent, under every
     /// policy.
@@ -508,8 +537,15 @@ impl<T: NetconfTransport> NetconfSession<T> {
         );
         // What the device's last commit is before this one (0.7.0), to tell this
         // one by afterwards. Nothing is committed if it cannot be read, and a
-        // `Protocol` error says so (0.8.0).
-        let before = match self.read_commit_entries().await {
+        // `Protocol` error says so (0.8.0). With the record of an earlier confirmed
+        // commit kept, it is read as the confirming `commit` reads it, and has a
+        // first entry (0.8.0).
+        let read = if self.confirmed.is_some() {
+            self.read_commit_history().await
+        } else {
+            self.read_commit_entries().await
+        };
+        let before = match read {
             Ok(before) => before,
             Err(NetconfError::Protocol { detail, received }) => {
                 return Err(NetconfError::Protocol {
@@ -522,6 +558,13 @@ impl<T: NetconfTransport> NetconfSession<T> {
             }
             Err(error) => return Err(error),
         };
+        // With the record of an earlier confirmed commit kept, the device's last
+        // commit is still that one, as the confirming `commit` checks it; otherwise
+        // nothing is sent and the record stays (0.8.0).
+        if let Some(pending) = self.confirmed.clone() {
+            self.check_last_commit(&pending, &before, ConfirmedCheck::NewConfirmed)
+                .await?;
+        }
         let reply = self.send_commit(&inner).await?;
         // The commit is live. A failure to read the record is reported as coming
         // after it, with the device's answer to the commit (0.5.13).

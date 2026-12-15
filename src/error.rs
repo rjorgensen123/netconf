@@ -363,7 +363,8 @@ pub struct SshDisconnect {
 }
 
 /// What changed on the device between a confirmed commit and the commit that was
-/// to confirm it — [`NetconfError::ChangedSinceConfirmed`] (0.5.13).
+/// to confirm it, or a new confirmed commit on the same session (0.8.0) —
+/// [`NetconfError::ChangedSinceConfirmed`] (0.5.13).
 ///
 /// Every text in it comes from the device, as the session's policy lets it
 /// through: the device's secrets redacted unless the policy has `allow_secrets` or
@@ -393,13 +394,14 @@ pub struct DeviceChanged {
     pub diff: Option<String>,
     /// Why the diff against `rollback` could not be fetched: the error the request
     /// for it came back with (0.5.13). The device changed all the same, and the
-    /// confirming commit is withheld; the error used to be returned in place of
+    /// commit is withheld; the error used to be returned in place of
     /// this one, and the caller did not learn that the device had changed. `None`
     /// when the diff came, or when there was none to fetch.
     pub diff_error: Option<Box<NetconfError>>,
 }
 
-/// Which check withheld a confirming commit — see [`DeviceChanged`] (0.5.13).
+/// Which check withheld a confirming commit, or a new confirmed commit (0.8.0) —
+/// see [`DeviceChanged`] (0.5.13).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfirmedCheck {
     /// The device's last commit is no longer the confirmed one: someone committed
@@ -407,6 +409,9 @@ pub enum ConfirmedCheck {
     LastCommit,
     /// The candidate holds changes that are not the confirmed commit's.
     Candidate,
+    /// The device's last commit is no longer the confirmed one, and a new confirmed
+    /// commit on the session was withheld before it was sent (0.8.0).
+    NewConfirmed,
 }
 
 /// A structured `<rpc-error>` (RFC 6241 §4.3). Every field is optional, because
@@ -790,6 +795,16 @@ impl fmt::Display for DeviceChanged {
                 "the candidate holds {} line(s) of changes that are not the confirmed \
                  commit's; {WITHHELD}, since the confirming commit would commit them too",
                 self.diff.as_deref().map_or(0, |d| d.lines().count())
+            )?,
+            // A new confirmed commit, withheld before it was sent (0.8.0).
+            ConfirmedCheck::NewConfirmed => write!(
+                f,
+                "the device's last commit is no longer the confirmed one — it was «{}», it is \
+                 «{}»: someone else has committed on the device, or it has rolled the confirmed \
+                 commit back. The new confirmed commit is withheld and nothing was sent; the \
+                 device is in use — wait a little, read its state, and try again on a new session",
+                printable(&self.confirmed),
+                printable(&self.now)
             )?,
         }
         match (self.rollback, &self.diff, &self.diff_error) {

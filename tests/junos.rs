@@ -2494,6 +2494,70 @@ async fn an_unrecorded_confirmed_commit_leaves_the_earlier_record_and_says_so() 
     assert_eq!(s.confirmed_commit(), earlier);
 }
 
+/// **A new confirmed commit is withheld when the device's last commit is another's**
+/// (0.8.0). With the record of an earlier confirmed commit kept, `commit_confirmed`
+/// checks the history it reads before the commit as the confirming `commit` does:
+/// nothing is sent, the record stays, and the error says what changed.
+#[tokio::test]
+async fn a_new_confirmed_commit_is_withheld_when_the_last_commit_is_anothers() {
+    let foreign_then_ours = eom(&format!(
+        "<rpc-reply xmlns=\"{BASE_1_0}\"><commit-information>\
+         <commit-history><sequence-number>0</sequence-number><user>someone</user>\
+         <client>cli</client><date-time>2026-10-03 10:02:00 UTC</date-time>\
+         <log>hotfix</log></commit-history>\
+         <commit-history><sequence-number>1</sequence-number><user>rjorgensen</user>\
+         <client>netconf</client><date-time junos:seconds=\"1\">2026-10-03 10:00:00 UTC\
+         </date-time><log>commit confirmed, rollback in 5mins</log></commit-history>\
+         </commit-information></rpc-reply>"
+    ));
+    let foreign_diff = eom(&format!(
+        "<rpc-reply xmlns=\"{BASE_1_0}\"><configuration-information><configuration-output>\
+         [edit system]\n+  host-name hotfix;</configuration-output></configuration-information>\
+         </rpc-reply>"
+    ));
+    let (mut s, log) = session(vec![
+        info_before(),
+        ok_reply_any(),
+        info_a(),
+        foreign_then_ours,
+        foreign_diff,
+    ])
+    .await;
+    s.commit_confirmed(5, None).await.unwrap();
+    let earlier = s.confirmed_commit();
+    assert!(earlier.is_some());
+    let error = s
+        .commit_confirmed(5, None)
+        .await
+        .expect_err("the last commit is another's");
+    assert_eq!(
+        error.to_string(),
+        "changed since the confirmed commit: the device's last commit is no longer the \
+         confirmed one — it was «sequence-number=0 · user=rjorgensen · client=netconf · \
+         date-time=2026-10-03 10:00:00 UTC · seconds=1 · log=commit confirmed, rollback in \
+         5mins», it is «sequence-number=0 · user=someone · client=cli · date-time=2026-10-03 \
+         10:02:00 UTC · log=hotfix»: someone else has committed on the device, or it has rolled \
+         the confirmed commit back. The new confirmed commit is withheld and nothing was sent; \
+         the device is in use — wait a little, read its state, and try again on a new session; \
+         the diff against rollback 1: [edit system]\\n+  host-name hotfix;"
+    );
+    match error {
+        NetconfError::ChangedSinceConfirmed(c) => {
+            assert_eq!(c.check, ConfirmedCheck::NewConfirmed)
+        }
+        other => panic!("expected ChangedSinceConfirmed, got {other:?}"),
+    }
+    // The history was read, and no commit went out after it.
+    let sent = sent_str(&log);
+    assert_eq!(
+        sent.matches("<get-commit-information/>").count(),
+        3,
+        "{sent}"
+    );
+    assert_eq!(sent.matches("<commit-configuration").count(), 1, "{sent}");
+    assert_eq!(s.confirmed_commit(), earlier);
+}
+
 /// **A commit the session refuses is not unanswered** (0.7.0). On a session that is
 /// out of step after a request that got no answer, `commit` sends nothing, and the
 /// error is the session's `Protocol` refusal as it is: `CommitUnanswered` says a

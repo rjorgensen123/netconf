@@ -80,6 +80,12 @@ Every notable change to this crate is recorded here. The format follows
   stored diff matches now when it equals the fresh diff as it is or the fresh diff filtered. For a
   stored `redacted_diff()` a change inside a redacted value is not seen. The diff a policy lets
   through is the field `diff`; the entry above writes it `diff()`.
+- 2026-12-15 — **Breaking for some callers.** A `commit_confirmed` on a session that keeps the
+  record of a confirmed commit it made sent the new commit without looking at the device. It first
+  checks that the device's last commit is still the recorded one; if it is another, nothing is sent
+  and the error is `ChangedSinceConfirmed` with the new `ConfirmedCheck::NewConfirmed`, whose text
+  says that the device is in use and to try again on a new session. A match on `ConfirmedCheck`
+  without a wildcard no longer builds.
 
 ## [0.8.0-rc5] — 2026-12-10
 
