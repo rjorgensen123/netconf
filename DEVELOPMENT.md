@@ -77,8 +77,8 @@ the [README](README.md) and under [`docs/`](docs/Home.md).
 - **Compare-then-commit: what is committed is exactly what the operator saw, or nothing.**
   `confirm_commit` commits only when a fresh diff equals the approved one, compared as the device
   wrote it; a change rebuilt with `PreparedChange::from_diff` is compared with the fresh diff
-  filtered under the session's policy, so under a policy that lets secrets through a stored
-  `redacted_diff()` of a diff that carries secrets never equals it, and every attempt drifts. On
+  filtered under the session's policy, and under a policy that lets secrets through also with the
+  fresh diff as it is, so both a stored `diff` and a stored `redacted_diff()` match there. On
   drift it discards and unlocks. Guard: `drift_between_review_and_commit_aborts` in
   `tests/change.rs`, which fails when a diff that drifted is committed.
 - **The SSH policy is chosen per device, never globally, and russh's crypto backend is ring.**

@@ -1048,8 +1048,10 @@ is `WithReplies { replies: [discard-changes, unlock], error: Drift { .. } }`.
 private field for this comparison alone, so a change inside a value the policy redacts is drift
 too. A change built with `from_diff`, from a diff the consumer stored at approval, has no
 raw text and is compared with the fresh diff filtered under the session's policy. Under a policy
-that lets secrets through nothing is filtered, so a stored `redacted_diff()` of a diff that carries
-secrets never equals it, and every attempt ends as drift. Under a policy that filters, `diff()` is
+that lets secrets through, the stored diff matches when it equals the fresh diff as it is, or the
+fresh diff filtered, the latter only when the fresh diff has no line the filter does not read and no
+more elements open at once than it keeps track of (§7) (0.8.0); for a stored `redacted_diff()` a
+change inside a redacted value is then not seen. Under a policy that filters, `diff` is
 the text to store: `redacted_diff()` is that text filtered a second time, which on unusual input
 hides more (§7) and then ends as drift too. Under a policy that filters, a fresh diff
 with a line the filter does not read, or with more elements open at once than it keeps track of

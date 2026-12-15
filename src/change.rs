@@ -90,9 +90,11 @@ impl PreparedChange {
     /// input a second pass can hide more, so [`diff`](Self::diff) is the one to store
     /// there.
     ///
-    /// Never use it for the drift comparison or for hashing when the policy lets
-    /// secrets through: redaction then changes the string, and a hash over it would
-    /// not match a fresh `show | compare`.
+    /// Never use it for hashing when the policy lets secrets through: redaction then
+    /// changes the string, and a hash over it would not match a fresh `show | compare`.
+    /// Under such a policy, stored and given to [`from_diff`](Self::from_diff), it is
+    /// compared with the fresh diff filtered the same way (0.8.0), so a change inside a
+    /// redacted value is then not seen.
     pub fn redacted_diff(&self) -> String {
         crate::redact::redact_secrets(&self.diff)
     }
@@ -309,6 +311,16 @@ impl<T: NetconfTransport> NetconfSession<T> {
                     || (crate::redact::line_past_the_bound(&fresh).is_none()
                         && !shown.too_many_open))
                     && shown.text == approved.diff;
+                // Under a policy that lets secrets through, the stored diff also matches
+                // the fresh diff filtered, as a stored `redacted_diff()` reads, under the
+                // same two bounds on the filter (0.8.0).
+                let same = same
+                    || (self.secrets_allowed()
+                        && crate::redact::line_past_the_bound(&fresh).is_none()
+                        && {
+                            let filtered = crate::redact::Redactor::default().redaction(&fresh);
+                            !filtered.too_many_open && filtered.text == approved.diff
+                        });
                 (!same).then_some(Ok(shown.text))
             }
         };

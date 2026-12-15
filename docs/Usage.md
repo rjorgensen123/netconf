@@ -328,8 +328,9 @@ exceptions, both on purpose:
 **Approval across a restart.** If the approval is stored and the commit happens in a new process,
 `PreparedChange::from_diff(stored_diff)` rebuilds the change from the stored diff; the new session
 must lock and load first. The fresh diff is then filtered under the session's policy and compared
-with the stored one. Under a policy that lets secrets through nothing is filtered, so a stored
-`redacted_diff()` of a diff that carries secrets never equals it, and every attempt ends as drift.
+with the stored one. Under a policy that lets secrets through nothing is filtered, and the stored
+diff matches when it equals the fresh diff as it is or the fresh diff filtered, so a stored
+`redacted_diff()` works there too; a change inside a redacted value is then not seen.
 
 `prepared.diff` is what the policy let through; `prepared.redacted_diff()` is always redacted. They
 are the same string unless the policy has `allow_secrets()` or is `all_free` — then the diff

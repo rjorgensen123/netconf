@@ -75,6 +75,11 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-15 — The documents said that a second pass through the secret filter changes nothing.
   That holds for ordinary text; on unusual input a second pass can hide more than the first. They
   say so now, and that under a policy that filters `diff()` is the text to store for `from_diff`.
+- 2026-12-15 — Under a policy that lets secrets through, `confirm_commit` with a change built by
+  `from_diff` from a stored `redacted_diff()` always ended as drift when the diff held a secret. The
+  stored diff matches now when it equals the fresh diff as it is or the fresh diff filtered. For a
+  stored `redacted_diff()` a change inside a redacted value is not seen. The diff a policy lets
+  through is the field `diff`; the entry above writes it `diff()`.
 
 ## [0.8.0-rc5] — 2026-12-10
 

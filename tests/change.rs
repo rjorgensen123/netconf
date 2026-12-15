@@ -938,6 +938,66 @@ async fn a_change_built_from_a_stored_diff_compares_the_redacted_diff() {
     }
 }
 
+/// **Under `allow_secrets`, a stored `redacted_diff()` commits when the device shows the
+/// same diff** (0.8.0): it equals the fresh diff filtered.
+#[tokio::test]
+async fn under_allow_secrets_a_stored_redacted_diff_commits_on_the_same_diff() {
+    let body = "[edit system login user x authentication]\n\
++  encrypted-password \"$9$HASH\"; ## SECRET-DATA";
+    let (mut s, _log) = session(vec![ok_reply(), diff_reply(body), ok_reply(), ok_reply()]).await;
+    s.set_policy(deploy_policy().allow_secrets());
+    s.lock().await.unwrap();
+    let stored = netconf::PreparedChange::from_diff(body.into()).redacted_diff();
+    assert_ne!(stored, body, "the stored diff is redacted");
+    s.confirm_commit(&netconf::PreparedChange::from_diff(stored), "job")
+        .await
+        .expect("the stored redacted diff equals the fresh one filtered");
+}
+
+/// **Under `allow_secrets`, a changed secret is drift for a stored unfiltered diff**
+/// (0.8.0), and the fresh diff goes with the drift as the policy lets it through.
+#[tokio::test]
+async fn under_allow_secrets_a_changed_secret_is_drift_for_a_stored_unfiltered_diff() {
+    let stored = "[edit system login user x authentication]\n\
++  encrypted-password \"$9$oldHASH\"; ## SECRET-DATA";
+    let body = "[edit system login user x authentication]\n\
++  encrypted-password \"$9$newHASH\"; ## SECRET-DATA";
+    let (mut s, log) = session(vec![ok_reply(), diff_reply(body), ok_reply(), ok_reply()]).await;
+    s.set_policy(deploy_policy().allow_secrets());
+    s.lock().await.unwrap();
+    match after_cleanup(
+        s.confirm_commit(&netconf::PreparedChange::from_diff(stored.into()), "job")
+            .await,
+    ) {
+        Err(NetconfError::Drift { fresh }) => assert_eq!(fresh, body),
+        other => panic!("expected Drift, got {other:?}"),
+    }
+    assert!(!sent_str(&log).contains("<commit-configuration"));
+}
+
+/// **Under `allow_secrets`, a change beside the secret is drift for a stored
+/// `redacted_diff()`** (0.8.0), and the fresh diff goes with the drift as the policy lets
+/// it through.
+#[tokio::test]
+async fn under_allow_secrets_a_change_beside_the_secret_is_drift_for_a_stored_redacted_diff() {
+    let approved = "[edit system login user x authentication]\n\
++  encrypted-password \"$9$HASH\"; ## SECRET-DATA";
+    let body = "[edit system login user y authentication]\n\
++  encrypted-password \"$9$HASH\"; ## SECRET-DATA";
+    let (mut s, log) = session(vec![ok_reply(), diff_reply(body), ok_reply(), ok_reply()]).await;
+    s.set_policy(deploy_policy().allow_secrets());
+    s.lock().await.unwrap();
+    let stored = netconf::PreparedChange::from_diff(approved.into()).redacted_diff();
+    match after_cleanup(
+        s.confirm_commit(&netconf::PreparedChange::from_diff(stored), "job")
+            .await,
+    ) {
+        Err(NetconfError::Drift { fresh }) => assert_eq!(fresh, body),
+        other => panic!("expected Drift, got {other:?}"),
+    }
+    assert!(!sent_str(&log).contains("<commit-configuration"));
+}
+
 /// **A fresh diff with a line the filter does not read is drift** (0.8.0), for a change
 /// built from a stored diff. Filtered, both diffs end at that line in a marker that
 /// carries only its length, so a fresh line of the same length with other text read
