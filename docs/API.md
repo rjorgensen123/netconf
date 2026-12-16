@@ -1350,8 +1350,10 @@ level: the system itself is not deleted, nor emptied with `*`, and what is under
 judged as it would be at the top level, by the floor and by the rules — a rule matches the path
 under the system, or the path as written. The floor holds at every nesting depth: under each
 `logical-systems <name>` or `tenants <name>` the path goes into, a tenant inside a logical system
-included, a protected tree named next is refused as it is at the top level. (A system that stands
-inside another system is not itself held by the floor: the rules decide whether it may be deleted.)
+included, a protected tree named next is refused as it is at the top level. A system that stands
+inside another system is held by the floor as one at the top level is, whatever the list holds:
+`delete logical-systems LS1 tenants T1`, also with a trailing `*`, is refused as `absolute floor:
+cannot delete the top-level tree «tenants T1» of «logical-systems LS1»`.
 A bare `delete <tree>` rips
 out something that makes the device unreachable or unmanageable. The floor compares **case-insensitively**: it is the one
 rule meant to hold on its own, not because default-deny also happens to catch `System`. It also

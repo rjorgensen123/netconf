@@ -1374,6 +1374,29 @@ impl ConfigPolicy {
                     ),
                 });
             }
+            // A nested system that stands inside another is held as one at the top
+            // level is (0.8.0), whatever the list of protected trees holds: it is not
+            // deleted, nor emptied with `*`, one or all of them at once. The refusal
+            // names it and the nested systems it stands in, from the top.
+            if c.op == Op::Delete
+                && let Some(nested_taken) = under
+                    .first()
+                    .and_then(|w| taken_as(w, NESTED_CONFIGURATIONS))
+                && under
+                    .get(2..)
+                    .is_none_or(|after| after.is_empty() || after == ["*"])
+            {
+                taken_words.push((&under[0], nested_taken));
+                return Err(Violation {
+                    change: c.clone(),
+                    reason: format!(
+                        "absolute floor: cannot delete the top-level tree «{}» of «{}»{}",
+                        under[..under.len().min(2)].join(" "),
+                        c.path[..c.path.len() - under.len()].join(" "),
+                        prefix_clause(&taken_words)
+                    ),
+                });
+            }
         }
         // The allow rules, with default-deny behind them; under a nested
         // configuration, its inner path as at the top level, or the path as written.

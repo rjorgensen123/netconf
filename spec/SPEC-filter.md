@@ -86,7 +86,8 @@ never after why a caller wants it**, because the name has to outlive callers wit
 grant**: deleting, disabling or emptying it (`delete system`, `deactivate interfaces`) is refused
 before any rule is asked, because precisely those lines make a device unreachable or unmanageable in
 one second. The protected trees are netconf's list, or one the caller gives. A whole logical system
-or tenant, one or all of them at once, cannot be deleted whatever the list holds; since one holds a
+or tenant, one or all of them at once, cannot be deleted whatever the list holds, nor can one that
+stands inside another, at every nesting depth; since one holds a
 configuration of the same kind as the top level, what stands under it is judged as it would be at
 the top level, and the trees on the list are protected inside it too, at every nesting depth: in
 a tenant inside a logical system as in the logical system itself.
@@ -352,3 +353,4 @@ Outside netconf:
 | 0.1 | 2026-12-15 | The floor applies at every nesting level |
 | 0.1 | 2026-12-15 | A public key block in RFC 4716 form is hidden whole |
 | 0.1 | 2026-12-15 | Added: the most filtered text the read filter gives out |
+| 0.1 | 2026-12-16 | A nested system is held by the floor at every nesting level |

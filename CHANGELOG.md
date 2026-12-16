@@ -81,6 +81,9 @@ Every notable change to this crate is recorded here. The format follows
   after its BEGIN line filter to the same text. For a change built with `from_diff`, a fresh diff
   that ends inside a PEM block whose body is hidden is drift now, as it is for a block in RFC 4716
   form.
+- 2026-12-16 — The floor held a whole logical system or tenant at the top level only. One that
+  stands inside another is held now too, at every nesting level, one or all of them at once:
+  `delete logical-systems LS1 tenants T1` is refused whatever the list holds.
 
 ### Changed
 

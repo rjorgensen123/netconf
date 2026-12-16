@@ -1906,6 +1906,50 @@ fn the_floor_holds_in_a_tenant_inside_a_logical_system() {
     }
 }
 
+/// **A tenant inside a logical system cannot be deleted** (0.8.0), nor emptied with
+/// `*`, as a tenant at the top level cannot, under a rule that would let it be
+/// deleted there; what stands under it is still decided by the rules.
+#[test]
+fn a_tenant_inside_a_logical_system_cannot_be_deleted() {
+    let p = under_logical_systems();
+    for payload in [
+        "delete logical-systems LS1 tenants T1",
+        "delete logical-systems LS1 tenants T1 *",
+    ] {
+        assert_eq!(
+            p.check_set_payload(payload).expect_err(payload),
+            "absolute floor: cannot delete the top-level tree «tenants T1» of «logical-systems LS1»"
+        );
+    }
+    p.check_set_payload("delete logical-systems LS1 tenants T1 event-options")
+        .expect("a rule allows it, and the floor does not protect the tree");
+}
+
+/// **Tenants inside a logical system cannot be deleted, one or all of them at once,
+/// whatever the list holds** (0.8.0), as at the top level: under a caller's own list
+/// that holds neither `tenants` nor `logical-systems`.
+#[test]
+fn tenants_inside_a_logical_system_cannot_be_deleted_whatever_the_list_holds() {
+    let p = ConfigPolicy::new(&["system"]).allow(
+        "logical-systems *",
+        Match::Subtree,
+        &[Op::Set, Op::Delete],
+    );
+    for (payload, tree) in [
+        ("delete logical-systems LS1 tenants", "tenants"),
+        ("delete logical-systems LS1 tenants *", "tenants *"),
+        ("delete logical-systems LS1 tenants T1", "tenants T1"),
+    ] {
+        assert_eq!(
+            p.check_set_payload(payload).expect_err(payload),
+            format!(
+                "absolute floor: cannot delete the top-level tree «{tree}» of «logical-systems LS1»"
+            ),
+            "{payload}"
+        );
+    }
+}
+
 /// **The floor holds three nested systems down** (0.8.0).
 #[test]
 fn the_floor_holds_three_nested_systems_down() {
