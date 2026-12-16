@@ -127,13 +127,16 @@ fn past_the_filtered_bound() -> String {
 /// A text as the filter lets it out, whether the filter stopped at the line that takes the
 /// elements open past [`MAX_OPEN_ELEMENTS`], whether it stopped at the line whose output
 /// would take the filtered text past its bound ([`MAX_FILTERED`] from every caller but a
-/// test), and whether a public key block in RFC 4716 form is open where the filter stopped
-/// reading, so that every line from it on is hidden (0.8.0).
+/// test), whether a public key block in RFC 4716 form is open where the filter stopped
+/// reading, and whether a PEM block whose body is hidden is open there, so that every line
+/// from it on is hidden (0.8.0). A certificate block, whose body is shown, is not such a
+/// PEM block.
 pub(crate) struct Redaction {
     pub(crate) text: String,
     pub(crate) too_many_open: bool,
     pub(crate) too_large: bool,
     pub(crate) rfc4716_open: bool,
+    pub(crate) pem_open: bool,
 }
 
 /// A statement that carries a secret, as Junos writes it (0.5.13). `docs/Filter.md`
@@ -397,6 +400,9 @@ impl Redactor {
             // Whether the line begins inside a public key block in RFC 4716 form, for a stop
             // at the bound on the filtered text (0.8.0).
             let rfc4716_at_start = rfc4716.open;
+            // Whether the line begins inside a PEM block whose body is hidden, for a stop at
+            // either bound (0.8.0).
+            let pem_at_start = in_pem == Pem::Secret;
             let mut misread = Vec::new();
             let mut doc =
                 self.redact_line(&view, &mut in_pem, &mut in_secret_xml, &path, &mut misread);
@@ -413,6 +419,7 @@ impl Redactor {
                     too_many_open: true,
                     too_large: false,
                     rfc4716_open: rfc4716.open,
+                    pem_open: pem_at_start,
                 };
             }
             // What the overlay hides is hidden after the rules and the state have read
@@ -463,6 +470,7 @@ impl Redactor {
                     too_many_open: false,
                     too_large: true,
                     rfc4716_open: rfc4716_at_start,
+                    pem_open: pem_at_start,
                 };
             }
             line_start += raw.len() + 1;
@@ -472,6 +480,7 @@ impl Redactor {
             too_many_open: false,
             too_large: false,
             rfc4716_open: rfc4716.open,
+            pem_open: in_pem == Pem::Secret,
         }
     }
 

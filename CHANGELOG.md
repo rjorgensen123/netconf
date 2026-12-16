@@ -77,6 +77,10 @@ Every notable change to this crate is recorded here. The format follows
   secret element or a key block every line becomes a marker, so a reply could give out about 37
   times its own size. The filter stops at 128 MiB of filtered text and replaces the rest by a
   marker. Under a policy that filters, a reply or a diff past it is refused as `Protocol`.
+- 2026-12-16 — A key block with no END line hides the rest of the text, so two diffs that differ
+  after its BEGIN line filter to the same text. For a change built with `from_diff`, a fresh diff
+  that ends inside a PEM block whose body is hidden is drift now, as it is for a block in RFC 4716
+  form.
 
 ### Changed
 

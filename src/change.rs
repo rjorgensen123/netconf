@@ -304,16 +304,18 @@ impl<T: NetconfTransport> NetconfSession<T> {
             // open past the filter's bound, and the line whose output would take the
             // filtered text past the most the filter gives out, end both filtered diffs in
             // a marker that says nothing of what it hides, and a public key block in RFC
-            // 4716 form with no END line hides every line to the end, so a change in it or
-            // after it would compare equal: under a policy that filters, such a fresh diff
-            // is drift, whatever the texts are (0.8.0).
+            // 4716 form or a PEM block whose body is hidden with no END line hides every
+            // line to the end, so a change in it or after it would compare equal: under a
+            // policy that filters, such a fresh diff is drift, whatever the texts are
+            // (0.8.0).
             None => {
                 let shown = self.redaction(&fresh);
                 let same = (self.secrets_allowed()
                     || (crate::redact::line_past_the_bound(&fresh).is_none()
                         && !shown.too_many_open
                         && !shown.too_large
-                        && !shown.rfc4716_open))
+                        && !shown.rfc4716_open
+                        && !shown.pem_open))
                     && shown.text == approved.diff;
                 // Under a policy that lets secrets through, the stored diff also matches
                 // the fresh diff filtered, as a stored `redacted_diff()` reads, under the
@@ -327,6 +329,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
                             !filtered.too_many_open
                                 && !filtered.too_large
                                 && !filtered.rfc4716_open
+                                && !filtered.pem_open
                                 && filtered.text == approved.diff
                         });
                 (!same).then_some(Ok(shown.text))

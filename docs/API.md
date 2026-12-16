@@ -1074,15 +1074,16 @@ raw text and is compared with the fresh diff filtered under the session's policy
 that lets secrets through, the stored diff matches when it equals the fresh diff as it is, or the
 fresh diff filtered, the latter only when the fresh diff has no line the filter does not read, no
 more elements open at once than it keeps track of and no more filtered text than it gives out, and
-does not end inside a public key block in RFC 4716 form (§7) (0.8.0); for a stored `redacted_diff()` a
+does not end inside a public key block in RFC 4716 form or a PEM block whose body is hidden (§7)
+(0.8.0); for a stored `redacted_diff()` a
 change inside a redacted value is then not seen. Under a policy that filters, `diff` is
 the text to store: `redacted_diff()` is that text filtered a second time, which on unusual input
 hides more (§7) and then ends as drift too. Under a policy that filters, a fresh diff
 with a line the filter does not read, or with more elements open at once than it keeps track of,
 or with more filtered text than it gives out,
-or that ends inside a public key block in RFC 4716 form, whose lines after its BEGIN line are all
-hidden (§7), is drift for such a change, whatever the texts are (0.8.0). If anything changed in
-between, the consumer gets `NetconfError::Drift { fresh }`,
+or that ends inside a public key block in RFC 4716 form or a PEM block whose body is hidden, whose
+lines after its BEGIN line are all hidden (§7), is drift for such a change, whatever the texts are
+(0.8.0). If anything changed in between, the consumer gets `NetconfError::Drift { fresh }`,
 carrying the fresh diff as the policy lets it through — redacted as `diff` is. For a change
 `prepare_change` built, a fresh diff that changed and has more elements open at once than the
 filter keeps track of, or more filtered text than it gives out, is refused as `compare()` refuses

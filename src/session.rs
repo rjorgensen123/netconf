@@ -451,7 +451,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
 
     /// [`redacted`](Self::redacted), with whether the filter stopped at its bound on
     /// open elements, whether it stopped at its bound on the filtered text and whether a
-    /// public key block in RFC 4716 form is open at the end (0.8.0): none of them when the
+    /// key block whose lines are hidden is open at the end (0.8.0): none of them when the
     /// policy lets the secrets through, and the filter does not run.
     pub(crate) fn redaction(&self, text: &str) -> crate::redact::Redaction {
         if self.secrets_allowed() {
@@ -460,6 +460,7 @@ impl<T: NetconfTransport> NetconfSession<T> {
                 too_many_open: false,
                 too_large: false,
                 rfc4716_open: false,
+                pem_open: false,
             }
         } else {
             crate::redact::Redactor::default().redaction(text)
