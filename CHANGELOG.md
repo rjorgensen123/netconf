@@ -130,6 +130,9 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-15 — A connect that ended after its start event `ssh_connect`, on a time limit or because
   the connection closed, logged no result. Every connect that starts logs one result now; on those
   paths it is `ssh_connect_failed`, with nothing of what the device wrote in it.
+- 2026-12-16 — The specification gives the reason for five of its rules: the algorithm policy per
+  device, who owns the time, why a rename or a copy never overwrites, what the open policy opens,
+  and why an SSH public key is hidden.
 
 ## [0.8.0-rc5] — 2026-12-10
 

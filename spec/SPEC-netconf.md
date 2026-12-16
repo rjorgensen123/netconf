@@ -100,13 +100,15 @@ request may still come, and a request sent after it would read that answer as it
 answers carry no message identifier, nothing would tell. Refusing further use is the soft landing:
 the session says what actually happened and sends nothing more. It does not guess.
 
-**Time belongs to the transport.** The session keeps no clock. The SSH transport bounds every send
-and read, under a deadline for the whole session that starts with the connection and lies within a
-ceiling given with every connection, within a fixed frame; past the deadline no request is sent or
-answered. Limits out of range are refused, never silently adjusted. Each single send and each single
-read waits its limit once: what the device sends beside the data, such as text on its error stream,
-does not start that clock again, and an answer that comes in pieces gets the limit for each piece,
-under the session's deadline. Slack for real slowness belongs in the limit, which the caller sets.
+**The time is the caller's; inside netconf the transport counts it.** The program that uses netconf
+owns the time and gives the limits; netconf counts against them and never extends one. The session
+keeps no clock. The SSH transport bounds every send and read, under a deadline for the whole session
+that starts with the connection and lies within a ceiling given with every connection, within a
+fixed frame; past the deadline no request is sent or answered. Limits out of range are refused,
+never silently adjusted. Each single send and each single read waits its limit once: what the device
+sends beside the data, such as text on its error stream, does not start that clock again, and an
+answer that comes in pieces gets the limit for each piece, under the session's deadline. Slack for
+real slowness belongs in the limit, which the caller sets.
 
 **Errors tell the truth about what happened at the device.** Three kinds of failure are told apart
 without reading text: the network failed, the two sides spoke wrongly, the device said no. They are
@@ -273,3 +275,4 @@ Outside netconf:
 | Spec version | Date | What changed |
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
+| 0.1 | 2026-12-16 | Said who owns the time |

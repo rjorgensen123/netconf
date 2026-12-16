@@ -131,7 +131,10 @@ its own while it logs in, outside the crate's control.
 ### 6.1 Per device, modern first, legacy visible
 
 **The algorithm policy is chosen per device, never globally.** Each connection carries the policy
-for its device, and its lists are what is offered to that device.
+for its device, and its lists are what is offered to that device. The choice is the caller's, and
+netconf follows it: a caller may run the modern set and make an exception for a legacy device, or
+run the legacy set and require the modern one of some devices, as its own record of its devices
+says.
 
 **The legacy set is a superset of the modern set: legacy is allowed, not preferred.** It holds the
 whole modern set first and adds older algorithms after it, among them SHA-1 key exchanges, ssh-rsa
@@ -170,9 +173,11 @@ backend explicitly, and the other is banned from the tree.
 
 ## 7. Time
 
-**The SSH transport enforces the time limits, and the session keeps no clock.** Every send and read
-there waits under a limit, and never past the session's deadline; the in-memory transport keeps no
-clock.
+**The time is the caller's, not netconf's.** The program that uses netconf decides how long things
+may take and gives the limits with every connection; netconf has counters, and it respects them: it
+never extends a limit, and a value outside the frame below is refused, not adjusted. **The SSH
+transport enforces the time limits, and the session keeps no clock.** Every send and read there
+waits under a limit, and never past the session's deadline; the in-memory transport keeps no clock.
 
 ### 7.1 The ceiling and a session's lifetime
 
@@ -272,3 +277,4 @@ Outside netconf:
 |---|---|---|
 | 0.1 | 2026-12-06 | First version |
 | 0.1 | 2026-12-15 | The line a cap cuts is hidden |
+| 0.1 | 2026-12-16 | Added reasons: the algorithm policy per device, and who owns the time |

@@ -111,10 +111,12 @@ the word is itself the name of a known top-level tree.
 | permits nothing | none | none, not even `show` | none | no change passes | hidden |
 
 The **ordinary policy** is the one anyone starts from and adds grants to. The **read-only policy**
-changes nothing whatever is added to it, as its name promises. The **open policy** grants one
-access level on every path, with no rules, no floor, no read gate and no read filter: the filter is
-off, deliberately, for a caller that needs everything. **The policy that permits nothing** is what
-a session without a policy has; a caller binds it to say so out loud.
+changes nothing whatever is added to it, as its name promises. The **open policy** grants one access
+level on every path, with no rules, no floor, no read gate and no read filter: the filter is off,
+deliberately, for a caller that needs everything. Open means that every tree is open at the access
+level given, the sensitive ones among them: at the read-only level everything can be read, and
+nothing can be changed. **The policy that permits nothing** is what a session without a policy has;
+a caller binds it to say so out loud.
 
 ## 4. What is judged, and what is refused
 
@@ -156,9 +158,10 @@ A rename removes its source and writes its target; a copy writes its target. **B
 rename, and the target of a copy, are judged**, and since both write everything under the target, a
 rule must let everything under it be set: a rule for the node alone would let a copy write what a
 `set` of the same lines is refused. **A rename or a copy creates; it does not overwrite**: the
-candidate is read first, and a target that is there already, or that an earlier line writes, stops
-the payload under every policy. **When the candidate cannot be read, the answer is no**, because no
-answer is not a «no».
+candidate is read first, and a target that is there already, or that an earlier line writes, stops a
+payload in the line form under every policy. Overwriting what is already there has consequences that
+are hard to foresee, so netconf does not do it: better safe than sorry. **When the candidate cannot
+be read, the answer is no**, because no answer is not a «no».
 
 ### 4.4 Letter case
 
@@ -248,7 +251,7 @@ so does every line to the end of the text when it has no END line; the two marke
 | passwords, shared secrets, authentication and pre-shared keys, tokens | hidden | they give access |
 | hashed and obfuscated values | hidden; the form's tag stays | a secret by its form; the tag shows which form |
 | private keys | hidden; the begin and end lines stay | a private key is always a secret |
-| SSH public keys, a public key block on its own, a block with an unknown label | hidden | SSH public keys are treated as sensitive, and such a block cannot be told from one; in doubt, too much |
+| SSH public keys, a public key block on its own, a block with an unknown label | hidden | An SSH public key is not a secret. It is hidden all the same, because the filter was built that way: it lets through only the blocks labelled as certificates and hides every other block, and it hides the base64 of an SSH public key wherever it stands; in doubt, too much |
 | the password in a URL | hidden; user, host and path stay | the value goes, the structure stays |
 | a line marked `SECRET-DATA`, a certificate on it included | hidden | what the equipment marks a secret is one |
 | certificates | shown | public, made to be shown |
@@ -354,3 +357,4 @@ Outside netconf:
 | 0.1 | 2026-12-15 | A public key block in RFC 4716 form is hidden whole |
 | 0.1 | 2026-12-15 | Added: the most filtered text the read filter gives out |
 | 0.1 | 2026-12-16 | A nested system is held by the floor at every nesting level |
+| 0.1 | 2026-12-16 | Added reasons: a rename or a copy never overwrites, what the open policy opens, why an SSH public key is hidden |
