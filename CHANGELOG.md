@@ -7,7 +7,13 @@ Every notable change to this crate is recorded here. The format follows
 > **Note:** before 1.0 the API can change between minor versions. `docs/API.md` names the
 > version its contract applies from, and that number moves only when the public surface does.
 
-## [0.8.0]
+## [0.8.0] — 2026-12-16
+
+The final 0.8.0. It takes in the candidates 0.8.0-rc1 to 0.8.0-rc5, whose sections stand below, and
+the changes listed here, which were made after 0.8.0-rc5. The public surface changed, and the
+contract floor in `docs/API.md` is 0.8.0. Entries marked **Breaking** change what a caller meets;
+others change what is refused or what an error says. A consumer needs krypto 0.10.0 and Rust
+1.100.1.
 
 ### Security
 
