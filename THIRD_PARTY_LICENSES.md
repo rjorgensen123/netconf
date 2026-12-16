@@ -158,6 +158,7 @@ without features), `netconf with russh-transport` (only a build with that featur
 | spki | Apache-2.0 OR MIT | netconf |
 | sponge-cursor | MIT OR Apache-2.0 | netconf |
 | ssh-cipher | Apache-2.0 OR MIT | netconf with russh-transport |
+| ssh-derive | Apache-2.0 OR MIT | netconf with russh-transport |
 | ssh-encoding | Apache-2.0 OR MIT | netconf with russh-transport |
 | ssh-key | Apache-2.0 OR MIT | netconf with russh-transport |
 | subtle | BSD-3-Clause | netconf |

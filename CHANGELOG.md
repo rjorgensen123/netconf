@@ -141,6 +141,9 @@ others change what is refused or what an error says. A consumer needs krypto 0.1
   and why an SSH public key is hidden.
 - 2026-12-16 — `docs/API.md` is corrected in ten places where it and the code differed, after a
   check both ways.
+- 2026-12-16 — The lockfile has russh 0.66.2, and with it ssh-key 0.7.0, ssh-encoding 0.4.1 and
+  ssh-cipher 0.4.0 in place of their release candidates. russh 0.66.0 is still the lowest russh the
+  crate takes.
 
 ## [0.8.0-rc5] — 2026-12-10
 
