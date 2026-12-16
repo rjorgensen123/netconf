@@ -314,10 +314,11 @@ there is nothing to leave out`, and a list left empty is refused by `validate` w
 
 Under every policy, the device's host key must be of a type the policy allows — `ssh-ed25519` an
 Ed25519 key, each `ecdsa-sha2-nistpNNN` an ECDSA key on that curve, `rsa-sha2-512`,
-`rsa-sha2-256` or `ssh-rsa` an RSA key, `ssh-dss` a DSA key — or it is refused like a host
-certificate, as `HostKey` (§9). netconf's check is of the key's type. russh checks the rest (0.8.0):
-the key must be of the type the negotiated algorithm names, and the signature must be made with
-exactly that algorithm. A device that announces `rsa-sha2-512` or `rsa-sha2-256` and signs with
+`rsa-sha2-256` or `ssh-rsa` an RSA key, `ssh-dss` a DSA key — or it is refused as `HostKey` (§9).
+russh enforces it (0.8.0): the negotiated algorithm comes from the policy's own list, the key must
+be of the type that algorithm names, and the signature must be made with exactly that algorithm.
+netconf's own check of the key's type stands behind it and is not reached with the lists netconf
+offers. A device that announces `rsa-sha2-512` or `rsa-sha2-256` and signs with
 SHA-1 is refused, so leaving `ssh-rsa` out leaves SHA-1 signatures out. russh refuses such a device
 before netconf sees its key, and that `HostKey` has no `observed`.
 
@@ -358,7 +359,9 @@ lock shuts others out of it and a discard, or `rollback(0)`, throws away what th
 Junos a commit check confirms a pending confirmed commit (§4). A `rollback` to a previous
 configuration loads one whole and so needs `all_free(Rwd)` like a `Text` load. The refusals are `NetconfError::Policy`: `no policy
 bound to the session — nothing is permitted, as under ConfigPolicy::all_deny() …`, `all-deny:
-nothing is permitted …`, `the policy bound to this session permits no change …`.
+nothing is permitted …`, `the policy bound to this session permits no change — no load, no commit,
+no commit check, no rollback, no lock and no discard; it has no change grant, or is read_only or
+all_free(Ro)`.
 
 **`rpc`** is the raw line to the device, for what the crate has no function for. The request is
 the caller's own text: the crate does not read what it does, so no policy is asked — it goes around
@@ -399,8 +402,8 @@ counted as they are read, with what making a capability printable adds, and a fi
 element and for each capability kept, near what each takes in memory: `hello: the device's hello
 exceeds the maximum (1048576 B) the elements and capabilities of one hello may hold`, with the
 hello in `received`. It is counted while the hello is read, so a hello of open elements is refused
-where it passes the bound, not at its end; an element counts when it opens, whether or not it
-closes. Before the
+where it passes the bound, not at its end; an element counts when its start tag opens it, whether
+or not it closes, and an empty element written `<x/>` is not counted. Before the
 `<hello>` and after it, only whitespace, comments, processing instructions, the XML declaration
 and a doctype may stand, as in a reply: a second element, text, a CDATA section or a reference
 there is `Protocol`, `hello has <what> outside its root element — refusing to read it`,
@@ -606,10 +609,11 @@ nothing more after it either. An `<rpc-error>` is the device's answer, and chang
   new one`. After a reply that came whole and was refused, the middle sentence is `What the
   request did on the device is not known.`, and after data no request asked for it is `More may
   come, and a new request would read it as its answer.` (0.8.0).
-- `commit()`, `commit_confirmed` and `confirm_commit` return both refusals as the plain
-  `Protocol`, not as `CommitUnanswered`: nothing was sent. On a session already out of step,
-  `commit_confirmed`, `confirm_commit`, and `commit()` with the record of a confirmed commit kept,
-  are refused at the read they send before the commit.
+- `commit()`, `commit_confirmed` and `confirm_commit` return both refusals as `Protocol`, not as
+  `CommitUnanswered`: nothing was sent. On a session already out of step, `commit_confirmed`,
+  `confirm_commit`, and `commit()` with the record of a confirmed commit kept, are refused at the
+  read they send before the commit; `commit_confirmed` then puts `the commit history could not be
+  read before the confirmed commit, and nothing was committed: ` in front of the refusal's text.
 - `close()` does not send `<close-session/>` then. It closes the transport, which hands over what
   the device still sends on the way — the late answer, when it comes, is in the `Closed` error's
   `partial`, inside `CloseFailed`. The device lets go of the session's lock when the session ends.
@@ -1653,7 +1657,8 @@ What is redacted:
   has taken a certificate's `BEGIN` marker, the rest of that block is redacted with it. What
   stands outside a block on such a line is read by the other rules.
 - **XML leaves** `<name …>value</name>` whose local name is a secret statement — under its
-  parent, where the list says one — attributes and all; and a value on the lines after such an element is opened, until the closing tag
+  parent, where the list says one — attributes and all, and a `/>` inside a quoted attribute value
+  does not close the element (0.8.0); and a value on the lines after such an element is opened, until the closing tag
   that names the **same** local name — including any value already on
   the opening tag's own line, and with attributes on the opening tag
   (`<authentication-key junos:changed="changed">`, the value on the next line, or the tag itself
@@ -1933,7 +1938,7 @@ the contract:
 | `ssh_auth_failed` | warn | authentication rejected (the methods the device named, `partial_success`); not for a connection that ended during the login (0.8.0) |
 | `ssh_session_established` / `ssh_session_closed` | info | session lifecycle; established only once the device has opened the subsystem |
 | `ssh_session_failed` | warn | russh ended an established connection on an error — `error` is russh's text, redacted |
-| `ssh_host_key_verified` / `ssh_host_key_mismatch` | debug/warn | pinned key matched / mismatch or a host certificate (rejected). A key that does not match the negotiated algorithm is refused by russh before this and gives `ssh_connect_failed` only (0.8.0) |
+| `ssh_host_key_verified` / `ssh_host_key_mismatch` | debug/warn | pinned key matched / mismatch (rejected). A host certificate, and a key that does not match the negotiated algorithm, are refused by russh before this and give `ssh_connect_failed` only (0.8.0) |
 | `ssh_host_key_enrollment` / `ssh_host_key_observed` | info | no pin — fingerprint observed |
 | `ssh_host_key_probe` / `ssh_host_key_probe_failed` | info/warn | the `observe_host_key` run; `ssh_host_key_probe` only for a probe that goes on the wire |
 | `netconf_subsystem_stderr` | warn | the netconf subsystem wrote to stderr: `ext`, the SSH extended data type (1 is stderr), `bytes`, how much, and `cut`, whether the cap was reached. Not the text. Of the empty messages, only the first is logged, with `bytes = 0`, once per transport (0.8.0) |
@@ -2001,9 +2006,10 @@ itself, under `Timeouts::connect` and the session deadline (`Timeout { op: "ssh-
 **The fingerprint format** is `SHA256:<base64 without padding>` — the form the `ssh` client shows.
 A pinned key is compared by exact byte equality, with no normalisation. A pinned key of another
 form is refused before connecting.
-No host certificate algorithm (`*-cert-v01@openssh.com`) is offered under any policy, and a host
-certificate is refused, pinned or not — by `connect` and by `observe_host_key` — even when the key
-it carries is the pinned one; `observed` is the fingerprint of that key.
+No host certificate algorithm (`*-cert-v01@openssh.com`) is offered under any policy, and a device
+that presents a host certificate all the same is refused, pinned or not, by `connect` and by
+`observe_host_key`, even when the key it carries is the pinned one: russh refuses it during the
+key exchange, before netconf sees the key, so there is no `observed` (0.8.0).
 
 The transport enforces the session TTL (§1): the frame is validated before anything connects, the
 deadline is set at connection start, and `send`/`recv` refuse after the deadline. Each single
@@ -2026,7 +2032,7 @@ What a failure becomes (classified by russh's error types, not its message text)
 
 | | Error |
 |---|---|
-| the key is not the pinned one, the device presented a host certificate, the key or the signature does not match the negotiated algorithm, or the signature does not hold | `HostKey { observed }`; `observed` is `None` in the last two, where russh refuses before netconf sees the key |
+| the key is not the pinned one, the device presented a host certificate, the key or the signature does not match the negotiated algorithm, or the signature does not hold | `HostKey { observed }`; `observed` is `None` in all but the first, where russh refuses before netconf sees the key |
 | no common algorithm | `Negotiation { offered }` — what the device announced |
 | key exchange failed otherwise | `Negotiation { offered: [] }` |
 | the password was not accepted — also when the device named no method, or only methods russh does not know, and russh then ended the connection (0.8.0) | `AuthRejected { username, remaining_methods, partial_success }`, `remaining_methods` empty in the second case |
@@ -2167,7 +2173,7 @@ pub const BASE_1_1: &str = "urn:ietf:params:xml:ns:netconf:base:1.1";
 pub fn client_hello(offer_1_1: bool) -> String;
 pub fn wrap_rpc(message_id: u64, inner: &str) -> String;
 pub fn parse_hello_capabilities(xml: &str) -> Result<Vec<String>, NetconfError>; // the document must be a <hello>, and the capabilities those of its <capabilities>; a hello whose elements and capabilities hold more than 1 MiB is Protocol (§2); a Protocol error carries the document in received, redacted, and what it quotes of it redacted
-pub fn parse_rpc_reply(xml: &str) -> Result<Vec<DeviceError>, NetconfError>; // the checks in §2 but the message-id and UTF-8, which are the session's; a Protocol error carrying the reply; Ok = the warnings; the device's text in an error, and what a Protocol error quotes and carries of the reply, redacted with redact_secrets; in an error the text inside a secret element is hidden as well (0.8.0)
+pub fn parse_rpc_reply(xml: &str) -> Result<Vec<DeviceError>, NetconfError>; // the checks in §2 but the message-id, UTF-8 and the three bounds of the secret filter (a line, the open elements, the filtered text), which are the session's; a Protocol error carrying the reply; Ok = the warnings; the device's text in an error, and what a Protocol error quotes and carries of the reply, redacted with redact_secrets; in an error the text inside a secret element is hidden as well (0.8.0)
 pub fn reply_message_id(xml: &str) -> Option<u64>; // digits, no leading zero, any u64 — the session itself compares the text, never this number
 pub fn hello_session_id(xml: &str) -> Option<u64>; // read as RFC 6241's unsignedInt — digits, no leading zero, at most 4294967295
 pub fn extract_compare_diff(xml: &str) -> Result<String, NetconfError>; // no <configuration-output> = Protocol; a Protocol error carries the reply in received, redacted, and what it quotes of it redacted
@@ -2225,4 +2231,7 @@ Its `close` returns an empty `SshMessages`. The mock keeps no clock.
 - A password in a URL is not redacted when it holds an `@` together with a `;`, a `,` or a `'`, or
   a character that cannot stand unencoded in that part of a URL: a space, an ASCII control
   character, `/`, `?`, `#`, `"`, `<`, `>`, `{` or `}`.
+- A secret statement whose value runs straight into closing tags, with no `;` or `}` before them —
+  `<x>secret "abc"</x>` — is redacted together with those tags, so a reply that holds one can come
+  out as XML that is not well formed.
 

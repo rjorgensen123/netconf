@@ -133,6 +133,8 @@ Every notable change to this crate is recorded here. The format follows
 - 2026-12-16 — The specification gives the reason for five of its rules: the algorithm policy per
   device, who owns the time, why a rename or a copy never overwrites, what the open policy opens,
   and why an SSH public key is hidden.
+- 2026-12-16 — `docs/API.md` is corrected in ten places where it and the code differed, after a
+  check both ways.
 
 ## [0.8.0-rc5] — 2026-12-10
 
